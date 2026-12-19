@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.3.1] - 2026-12-19
+
+### Fixed
+- **`fotmob_match_momentum_plot`**: los colores de local y visitante estaban invertidos. Ahora también muestra el nombre de cada equipo.
+- **FotMob `get_team_colors`**: devolvía blanco para algunos equipos, que no se veían en los gráficos.
+
 ## [2.3.0] - 2026-12-19
 
 ### Added

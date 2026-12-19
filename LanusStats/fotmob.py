@@ -474,9 +474,9 @@ class FotMob:
         home_color = colors['darkMode']['home']
         away_color = colors['darkMode']['away']
 
-        if home_color == '#ffffff':
+        if home_color.lower() == '#ffffff':
             home_color = colors['lightMode']['home']
-        if away_color == '#ffffff':
+        if away_color.lower() == '#ffffff':
             away_color = colors['lightMode']['away']
         return home_color, away_color
 

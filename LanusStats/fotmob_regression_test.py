@@ -2,7 +2,7 @@
 import pytest
 
 from LanusStats.exceptions import FotMobSeasonNotAvailable, InvalidSeasonException
-from LanusStats.fotmob import FotMob
+from LanusStats.fotmob import FotMob, _FotMobResponse
 
 PLAYER = {
     'id': 1,
@@ -12,6 +12,13 @@ PLAYER = {
     ],
     'firstSeasonStats': {'shotmap': [{'id': 10}]},
 }
+
+
+def test_team_colors_replace_white_in_any_case(monkeypatch):
+    colors = {'darkMode': {'home': '#D71921', 'away': '#FFFFFF'}, 'lightMode': {'home': '#D71921', 'away': '#2B3737'}}
+    fotmob = FotMob()
+    monkeypatch.setattr(fotmob, 'request_match_details', lambda _: _FotMobResponse({'general': {'teamColors': colors}}))
+    assert fotmob.get_team_colors(1) == ('#D71921', '#2B3737')
 
 
 @pytest.mark.parametrize('season, expected', [
