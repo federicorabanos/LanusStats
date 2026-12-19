@@ -26,12 +26,18 @@ jobs:
           VERSION=$(python -c "import re; content=open('setup.py').read(); print(re.search(r\"VERSION = '(.+?)'\", content).group(1))")
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
-      - name: Calcular nueva versión (patch bump)
+      # Si la versión de setup.py todavía no se publicó (no tiene tag), se usa esa.
+      # Así un salto minor o major se prepara en el PR. Si no, se suma 1 al patch.
+      - name: Calcular nueva versión
         id: new
         run: |
           VERSION=${{ steps.current.outputs.version }}
           IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
-          NEW_VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
+          if git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then
+            NEW_VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
+          else
+            NEW_VERSION="$VERSION"
+          fi
           echo "version=$NEW_VERSION" >> $GITHUB_OUTPUT
           echo "Nueva versión: $NEW_VERSION"
 
@@ -44,9 +50,14 @@ jobs:
         run: |
           NEW_VERSION=${{ steps.new.outputs.version }}
           DATE=$(date +%Y-%m-%d)
-          COMMIT_MSG=$(git log -1 --pretty=%s)
-          { head -1 CHANGELOG.md; printf "\n## [%s] - %s\n\n### Changed\n- %s\n" "$NEW_VERSION" "$DATE" "$COMMIT_MSG"; tail -n +2 CHANGELOG.md; } > CHANGELOG.tmp
-          mv CHANGELOG.tmp CHANGELOG.md
+          if grep -qF "## [$NEW_VERSION]" CHANGELOG.md; then
+            # La entrada ya se escribió en el PR: solo se actualiza la fecha
+            sed -i "s/^## \[$NEW_VERSION\].*/## [$NEW_VERSION] - $DATE/" CHANGELOG.md
+          else
+            COMMIT_MSG=$(git log -1 --pretty=%s)
+            { head -1 CHANGELOG.md; printf "\n## [%s] - %s\n\n### Changed\n- %s\n" "$NEW_VERSION" "$DATE" "$COMMIT_MSG"; tail -n +2 CHANGELOG.md; } > CHANGELOG.tmp
+            mv CHANGELOG.tmp CHANGELOG.md
+          fi
 
       - name: Commit y tag
         run: |
@@ -54,7 +65,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add setup.py CHANGELOG.md
-          git commit -m "bump: v$NEW_VERSION"
+          git diff --cached --quiet || git commit -m "bump: v$NEW_VERSION"
           git tag "v$NEW_VERSION"
           git push origin main --tags
 
