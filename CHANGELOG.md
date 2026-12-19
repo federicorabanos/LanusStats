@@ -7,7 +7,7 @@
 - **FotMob**: los métodos de jugador aceptan la temporada y la competición por nombre (`"2025/2026"`, `"Premier League"`), además de por posición.
 - **FotMob y SofaScore**: las temporadas que no están cargadas en la librería se buscan solas.
 - Temporada 2026/27 en FotMob, SofaScore y FBRef.
-- Errores nuevos: `FotMobSeasonNotAvailable`, `FbrefConnectionError` y `DataFactoryConnectionError`.
+- Errores nuevos: `FotMobSeasonNotAvailable`, `FbrefConnectionError`, `TransfermarktConnectionError` y `DataFactoryConnectionError`.
 
 ### Changed
 - **FotMob**: ya no abre un browser, lee las páginas públicas (1-2 s por pedido). `nodriver` deja de ser dependencia.

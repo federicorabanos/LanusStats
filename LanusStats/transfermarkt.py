@@ -5,7 +5,7 @@ import numpy as np
 import time
 from .config import headers as request_headers
 from .functions import get_possible_leagues
-from .exceptions import PlayerDoesntHaveInfo
+from .exceptions import PlayerDoesntHaveInfo, TransfermarktConnectionError
 
 
 TMAPI_URL = 'https://tmapi-alpha.transfermarkt.technology'
@@ -24,8 +24,18 @@ class Transfermarkt:
     def __init__(self):
         self.page = "Transfermarkt"
     
+    def _get(self, url, params=None):
+        """GET a Transfermarkt. Un bloqueo puede venir como 403 o como un 202 sin contenido."""
+        try:
+            response = requests.get(url, params=params, headers=request_headers, timeout=30)
+        except requests.exceptions.RequestException as e:
+            raise TransfermarktConnectionError(url, type(e).__name__)
+        if response.status_code not in (200, 404):
+            raise TransfermarktConnectionError(url, f'HTTP {response.status_code}')
+        return response
+
     def transfermarkt_request_to_soup(self, url):
-        response = requests.get(url, headers=request_headers)
+        response = self._get(url)
         time.sleep(3)
         soup = BeautifulSoup(response.content, 'html.parser')
         return soup
@@ -154,7 +164,7 @@ class Transfermarkt:
         return df_total
 
     def get_player_transfer_history(self, player_id):
-        response = requests.get(f'https://www.transfermarkt.com.ar/ceapi/transferHistory/list/{player_id}', headers=request_headers)
+        response = self._get(f'https://www.transfermarkt.com.ar/ceapi/transferHistory/list/{player_id}')
         time.sleep(3)
         transfer_df = pd.DataFrame(response.json()['transfers'])
         df_from = transfer_df['from'].apply(pd.Series).rename(columns={'clubName': 'club_from'})['club_from']
@@ -167,10 +177,7 @@ class Transfermarkt:
         ids = sorted({str(i) for i in ids})
         names = {i: i for i in ids}
         for start in range(0, len(ids), 50):
-            response = requests.get(
-                f'{TMAPI_URL}/{resource}',
-                params={'ids[]': ids[start:start + 50]}, headers=request_headers, timeout=20,
-            )
+            response = self._get(f'{TMAPI_URL}/{resource}', params={'ids[]': ids[start:start + 50]})
             if response.ok:
                 names.update({str(item['id']): item['name'] for item in response.json()['data']})
         return names
@@ -178,7 +185,7 @@ class Transfermarkt:
     def _get_player_matches(self, player_id, include_national):
         """One row per match of the player's squads, whether he played or not."""
         url = f'https://www.transfermarkt.com.ar/ceapi/performance-game/{player_id}'
-        response = requests.get(url, headers=request_headers, timeout=30)
+        response = self._get(url)
         performance = (response.json().get('data') or {}).get('performance') if response.ok else None
         if not performance:
             raise PlayerDoesntHaveInfo(url)
@@ -247,7 +254,7 @@ class Transfermarkt:
         return df.sort_values('Matches', ascending=False).rename_axis('Position').reset_index()
 
     def get_last_page(self, url):
-        data = requests.get(f'{url}/1', headers=request_headers)
+        data = self._get(f'{url}/1')
         soup = BeautifulSoup(data.content, 'html.parser')
         pager_div = soup.find('div', class_='pager')
         try:
@@ -334,7 +341,7 @@ class Transfermarkt:
         return df.drop(columns=['Penalty Kicks', 'Minutes per goal', 'Assists'] if is_goalkeeper else ['Goals Conceded', 'Clean Sheets'])
 
     def get_player_market_value(self, player_id):
-        response = requests.get(f'https://www.transfermarkt.com.ar/ceapi/marketValueDevelopment/graph/{player_id}', headers=request_headers)
+        response = self._get(f'https://www.transfermarkt.com.ar/ceapi/marketValueDevelopment/graph/{player_id}')
         time.sleep(3)
         values = pd.DataFrame(response.json()['list'])
         values['wappen'] = values['wappen'].apply(lambda x: np.nan if x == '' else x).ffill()

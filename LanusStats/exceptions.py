@@ -47,6 +47,14 @@ class FotMobTimeoutError(Exception):
     def __init__(self, url):
         super().__init__(f"Timeout al hacer request a: {url}")
 
+class TransfermarktConnectionError(Exception):
+    """Raised when Transfermarkt blocks the request or doesn't respond."""
+    def __init__(self, url, detail):
+        super().__init__(
+            f"Transfermarkt no respondió a {url} ({detail}). "
+            "Puede ser un bloqueo por IP (nube/datacenter): probar más tarde o desde otra red."
+        )
+
 class FbrefConnectionError(Exception):
     """Raised when Cloudflare doesn't let the browser through to FBRef."""
     def __init__(self, url):
