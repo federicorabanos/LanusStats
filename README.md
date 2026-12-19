@@ -165,24 +165,26 @@ fotmob.get_general_match_stats(4193851)
 
 El `player_id` es el número en la URL del jugador. Ejemplo: `https://www.fotmob.com/es/players/1203665/alejandro-garnacho` → `1203665`
 
-Los parámetros de temporada y competición corresponden a la posición en el dropdown de FotMob, comenzando desde `0`.
+La temporada y la competición se pueden pasar por nombre (`"2025/2026"`, `"Premier League"`) o por su posición en el dropdown de FotMob, comenzando desde `0`.
+
+FotMob solo publica percentiles y estadísticas de la última temporada del jugador (`"0", "0"`). El mapa de tiros está para todas, pero las anteriores se arman partido por partido y tardan alrededor de un minuto.
 
 Mapa de tiros del jugador:
 
 ```python
-fotmob.get_player_shotmap("1", "0", 1203665)
+fotmob.get_player_shotmap("2025/2026", "Premier League", 1203665)
 ```
 
 Percentiles:
 
 ```python
-fotmob.get_player_percentiles("1", "0", 1203665)
+fotmob.get_player_percentiles("0", "0", 1203665)
 ```
 
 Estadísticas de temporada:
 
 ```python
-fotmob.get_player_season_stats("1", "0", 1203665)
+fotmob.get_player_season_stats("0", "0", 1203665)
 ```
 
 Toda la información disponible del jugador:
@@ -396,7 +398,10 @@ transfermarkt.get_keepers_penalty_data(player_name="Emiliano Martinez", player_i
 Partidos jugados:
 
 ```python
-transfermarkt.get_player_played_data(player_name="Emiliano Martinez", player_id="111873")
+transfermarkt.get_player_played_data(player_name="Emiliano Martinez", played_id="111873")
+
+# Una fila por partido: rival, posición, minutos, goles, tarjetas...
+transfermarkt.get_player_played_data(player_name="Emiliano Martinez", played_id="111873", by_match=True)
 ```
 
 ---
@@ -414,7 +419,7 @@ ls.visualizations.fotmob_match_momentum_plot(match_id=4193851, save_fig=False)
 Hexbin de tiros de un jugador en FotMob:
 
 ```python
-ls.visualizations.fotmob_hexbin_shotmap('La Liga', '2023/2024', 711231)
+ls.visualizations.fotmob_hexbin_shotmap('2023/2024', 'LaLiga', 711231)
 ```
 
 - **`player_id`**: ID del jugador en FotMob. Ejemplo: `https://www.fotmob.com/es/players/711231/gorka-guruzeta` → `711231`

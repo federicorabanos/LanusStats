@@ -1,6 +1,6 @@
 # FotMob
 
-Módulo para scrapear datos de [FotMob](https://www.fotmob.com/). Usa `nodriver` (browser headless) para bypassear el Cloudflare Turnstile que protege las APIs internas del sitio.
+Módulo para scrapear datos de [FotMob](https://www.fotmob.com/). Lee los datos que vienen en las páginas públicas del sitio, sin abrir un browser.
 
 ```python
 import LanusStats as ls
@@ -8,17 +8,8 @@ import LanusStats as ls
 fotmob = ls.FotMob()
 ```
 
-!!! info "Primera ejecución"
-    Al instanciar `FotMob()`, se abre un browser headless en segundo plano. La primera request puede tardar unos segundos mientras el browser resuelve el challenge de Cloudflare.
-
-!!! warning "Cerrar el browser"
-    Al terminar de usar el objeto, llamá `fotmob.close()` para liberar recursos. Especialmente importante en scripts de larga duración.
-
-    ```python
-    fotmob = ls.FotMob()
-    # ... hacer scraping ...
-    fotmob.close()
-    ```
+!!! info "Temporadas"
+    Las temporadas nuevas se buscan solas en FotMob aunque todavía no figuren en `get_available_season_for_leagues()`. En ligas con torneos cortos se puede pedir uno: `"2026-Apertura"`.
 
 ---
 
@@ -150,7 +141,10 @@ data = fotmob.request_match_details(match_id=4193851)
 El ID del jugador está en la URL de su perfil:
 `https://www.fotmob.com/es/players/1203665/alejandro-garnacho` → ID: `1203665`
 
-Para `season_index` y `competition_index`: corresponden a la posición en el dropdown de la página del jugador (empezando desde `0`). `season_index=0` es la temporada más reciente, `competition_index=0` es la primera competición de esa temporada.
+`season_index` y `competition_index` aceptan el nombre (`"2025/2026"`, `"Premier League"`) o la posición en el dropdown de la página del jugador, desde `"0"` (la más reciente).
+
+!!! warning "Temporadas anteriores"
+    FotMob solo publica estadísticas y percentiles de la última temporada (`"0"`, `"0"`); para las demás se levanta `FotMobSeasonNotAvailable`. `get_player_shotmap()` funciona para todas, pero las anteriores se arman partido por partido y tardan alrededor de un minuto.
 
 ### `get_player_season_stats()`
 
