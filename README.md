@@ -52,6 +52,29 @@ Para ver las temporadas disponibles de una liga:
 ls.get_available_season_for_leagues(page, league)
 ```
 
+### Buscar IDs y URLs
+
+No hace falta copiarlos del sitio. FotMob, SofaScore y Transfermarkt tienen buscador:
+
+```python
+fotmob = ls.FotMob()
+fotmob.search_player("Haaland")
+fotmob.search_team("Lanus")
+fotmob.get_fixtures("Premier League", "2026/2027")  # todos los partidos, con su match_id
+
+sofascore = ls.SofaScore()
+sofascore.search_player("Haaland")
+partidos = sofascore.search_match("Lanus Boca")     # trae la match_url
+sofascore.get_match_shotmap(partidos.loc[0, "match_url"])
+sofascore.get_fixtures("Premier League", "26/27")
+
+transfermarkt = ls.Transfermarkt()
+transfermarkt.search_player("Marcelino Moreno")
+transfermarkt.search_team("Lanus")
+```
+
+Devuelven un DataFrame con el mejor resultado primero, o vacío si no hay ninguno.
+
 ---
 
 ## FBRef

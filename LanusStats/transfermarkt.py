@@ -2,9 +2,10 @@ import requests
 from bs4 import BeautifulSoup
 import pandas as pd
 import numpy as np
+import re
 import time
 from .config import headers as request_headers
-from .functions import get_possible_leagues
+from .functions import get_possible_leagues, validate_search
 from .exceptions import PlayerDoesntHaveInfo, TransfermarktConnectionError
 
 
@@ -40,6 +41,71 @@ class Transfermarkt:
         soup = BeautifulSoup(response.content, 'html.parser')
         return soup
     
+    def _search(self, query, kind):
+        """Filas del buscador de Transfermarkt para un tipo de resultado ('spieler' o 'verein')."""
+        response = self._get(
+            'https://www.transfermarkt.com.ar/schnellsuche/ergebnis/schnellsuche',
+            params={'query': validate_search(query)},
+        )
+        soup = BeautifulSoup(response.content, 'html.parser')
+        page = {'spieler': 'profil', 'verein': 'startseite'}[kind]
+        rows = []
+        for table in soup.find_all('table', {'class': 'items'}):
+            for row in table.find('tbody').find_all('tr', recursive=False):
+                link = row.select_one(f'td.hauptlink a[href*="/{page}/{kind}/"]')
+                if link:
+                    rows.append((int(re.search(r'/(\d+)', link['href']).group(1)), link, row))
+        return rows
+
+    def search_player(self, name):
+        """Search players by name, to get the id that the player methods need.
+
+        Args:
+            name (str): Full or partial name. Example: 'Marcelino Moreno'
+
+        Returns:
+            df: DataFrame with player_id, name, position, club, age, nationality and market_value,
+                best match first. Empty if nothing was found.
+        """
+        rows = []
+        for player_id, link, row in self._search(name, 'spieler'):
+            position, club, age, nationality, value = row.find_all('td', recursive=False)[1:6]
+            club = club.find('img')
+            rows.append({
+                'player_id': player_id,
+                'name': link.get_text(strip=True),
+                'position': position.get_text(strip=True) or None,
+                'club': club.get('title') if club else None,
+                'age': pd.to_numeric(age.get_text(strip=True), errors='coerce'),
+                'nationality': ', '.join(flag.get('title', '') for flag in nationality.find_all('img')) or None,
+                'market_value': value.get_text(strip=True).replace('-', '') or None,
+            })
+        df = pd.DataFrame(rows, columns=['player_id', 'name', 'position', 'club', 'age', 'nationality', 'market_value'])
+        return df.astype({'age': 'Int64'})
+
+    def search_team(self, name):
+        """Search teams by name, to get the id that scrape_players_for_teams needs.
+
+        Args:
+            name (str): Full or partial name. Example: 'Lanus'
+
+        Returns:
+            df: DataFrame with team_id, name, league, country and market_value, best match first. Empty if nothing was found.
+        """
+        rows = []
+        for team_id, link, row in self._search(name, 'verein'):
+            league = row.select_one('a[href*="/wettbewerb/"]')
+            country = row.find('img', {'class': 'flaggenrahmen'})
+            value = row.find_all('td', recursive=False)[4]
+            rows.append({
+                'team_id': team_id,
+                'name': link.get_text(strip=True),
+                'league': league.get_text(strip=True) if league else None,
+                'country': country.get('title') if country else None,
+                'market_value': value.get_text(strip=True).replace('-', '') or None,
+            })
+        return pd.DataFrame(rows, columns=['team_id', 'name', 'league', 'country', 'market_value'])
+
     def get_items_table(self, soup):
         table = soup.find('table', {'class': 'items'})
         return table
@@ -97,7 +163,6 @@ class Transfermarkt:
         column_names = [header.get_text(strip=True) for header in headers]
         column_names.append('Pais')
         column_names.append('Seg nacionalidad')
-        print(column_names)
         del column_names[3]
 
         # Encontrar las filas (tr) en el cuerpo de la tabla (tbody)

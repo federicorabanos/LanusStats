@@ -124,8 +124,6 @@ class DataFactory:
         return df
     
     def get_incidence(self, league, match_id, incidence_type):
-        print("Possible values for incidence_type param: ", self.possible_incidences)
-
         data = self.make_request(league, match_id)
         df = self.get_incidence_df(data, incidence_type)
         

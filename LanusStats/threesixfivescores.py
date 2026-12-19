@@ -1,16 +1,37 @@
 import pandas as pd
 import requests
-import json
+import logging
 from PIL import Image
 import re
 from io import BytesIO
 from .functions import get_possible_leagues_for_page
-from .exceptions import MatchDoesntHaveInfo, PlayerDoesntHaveInfo
+from .exceptions import MatchDoesntHaveInfo, PlayerDoesntHaveInfo, ThreeSixFiveScoresConnectionError
 from .config import headers
 import time
 import numpy as np
 
+logger = logging.getLogger(__name__)
+
+
 class ThreeSixFiveScores:
+
+    def _get(self, url):
+        """GET a 365Scores, con error claro si bloquean el pedido o no responden."""
+        try:
+            response = requests.get(url, headers=headers, timeout=20)
+        except requests.exceptions.RequestException as e:
+            raise ThreeSixFiveScoresConnectionError(type(e).__name__)
+        time.sleep(1)
+        if not response.ok:
+            raise ThreeSixFiveScoresConnectionError(f'HTTP {response.status_code}')
+        return response
+
+    def _get_json(self, url):
+        response = self._get(url)
+        try:
+            return response.json()
+        except ValueError:
+            raise ThreeSixFiveScoresConnectionError(f'respuesta que no es JSON: {response.text[:100]!r}')
 
     def parse_dataframe(self, objeto):
         df = pd.DataFrame(objeto['rows'])
@@ -32,12 +53,10 @@ class ThreeSixFiveScores:
         """
         leagues = get_possible_leagues_for_page(league, None, '365Scores')
         league_id = leagues[league]['id']
-        response = requests.get(f'https://webws.365scores.com/web/stats/?appTypeId=5&langId=29&timezoneName=America/Buenos_Aires&userCountryId=382&competitions={league_id}&competitors=&withSeasons=true', headers=headers)
-        time.sleep(3)
-        stats = response.json()
+        stats = self._get_json(f'https://webws.365scores.com/web/stats/?appTypeId=5&langId=29&timezoneName=America/Buenos_Aires&userCountryId=382&competitions={league_id}&competitors=&withSeasons=true')
         general_stats = ((stats.get('stats') or {}).get('athletesStats') or {}).get('tables', [])
         if not general_stats:
-            print(f'365Scores no tiene estadísticas de jugadores para {league} en este momento.')
+            logger.warning('365Scores no tiene estadísticas de jugadores para %s en este momento.', league)
         total_df = pd.DataFrame()
         for i in range(len(general_stats)):
             objeto = general_stats[i]
@@ -73,10 +92,10 @@ class ThreeSixFiveScores:
         """
         
         matchup_id, game_id = self.get_ids(match_url)
-        response = requests.get(f'https://webws.365scores.com/web/game/?appTypeId=5&langId=29&timezoneName=America/Buenos_Aires&userCountryId=382&gameId={game_id}&matchupId={matchup_id}&topBookmaker=14', headers=headers)
-        time.sleep(3)
-        match_data = response.json()['game']
-        return match_data
+        data = self._get_json(f'https://webws.365scores.com/web/game/?appTypeId=5&langId=29&timezoneName=America/Buenos_Aires&userCountryId=382&gameId={game_id}&matchupId={matchup_id}&topBookmaker=14')
+        if 'game' not in data:
+            raise MatchDoesntHaveInfo(match_url)
+        return data['game']
     
     def get_requests_stats(self, match_url):
         """Request to stats of a match
@@ -88,9 +107,7 @@ class ThreeSixFiveScores:
             response: JSON with the response of the request.
         """
         matchup_id, game_id = self.get_ids(match_url)
-        response = requests.get(f'https://webws.365scores.com/web/game/stats/?appTypeId=5&langId=29&timezoneName=America/Buenos_Aires&userCountryId=382&games={game_id}', headers=headers)
-        time.sleep(3)
-        return response
+        return self._get(f'https://webws.365scores.com/web/game/stats/?appTypeId=5&langId=29&timezoneName=America/Buenos_Aires&userCountryId=382&games={game_id}')
     
     def get_match_general_stats(self, match_url):
         """Get data from a match and scrape it. Requests about general stats.
@@ -102,20 +119,12 @@ class ThreeSixFiveScores:
             match_stats: Json with game stats.
         """
         
-        response = self.get_requests_stats(match_url)
-        match_stats = pd.DataFrame(response.json()['statistics'])
-        
-        team1 = {
-            'id': response.json()['competitors'][0]['id'],
-            'name': response.json()['competitors'][0]['name']
-        }
-        
-        team2 = {
-            'id': response.json()['competitors'][1]['id'],
-            'name': response.json()['competitors'][1]['name']
-        }
-        
-        match_stats['team_name'] = np.where(match_stats['competitorId'] == team1['id'], team1['name'], team2['name'])
+        data = self.get_requests_stats(match_url).json()
+        if not data.get('statistics'):
+            raise MatchDoesntHaveInfo(match_url)
+        match_stats = pd.DataFrame(data['statistics'])
+        home, away = data['competitors'][:2]
+        match_stats['team_name'] = np.where(match_stats['competitorId'] == home['id'], home['name'], away['name'])
         return match_stats
     
     def get_match_time_stats(self, match_url):
@@ -233,7 +242,6 @@ class ThreeSixFiveScores:
         heatmap_urls = df_players.loc[df_players['name'] == player, 'heatMap'].dropna()
         if heatmap_urls.empty:
             raise PlayerDoesntHaveInfo(player)
-        heatmap = requests.get(heatmap_urls.iloc[0], headers=headers)
-        time.sleep(3)
+        heatmap = self._get(heatmap_urls.iloc[0])
         heatmap_image = Image.open(BytesIO(heatmap.content))
         return heatmap_image

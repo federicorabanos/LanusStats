@@ -1,5 +1,26 @@
 # Changelog
 
+## [2.3.0] - 2026-12-19
+
+### Added
+- **Búsqueda**: `search_player` y `search_team` en FotMob, SofaScore y Transfermarkt, y `search_match` en SofaScore. Ya no hace falta copiar los IDs y las URLs a mano.
+- **`get_fixtures(league, season)`** en FotMob y SofaScore: todos los partidos de una temporada con su ID, fecha, estado y resultado. En SofaScore también la URL que piden los métodos de partido.
+- Error nuevo: `ThreeSixFiveScoresConnectionError`.
+- Soporte para Python 3.14.
+
+### Changed
+- ⚠️ Python mínimo: 3.10. Antes decía 3.8, pero las dependencias actuales ya pedían 3.10.
+- Instalación más liviana: dejan de ser dependencias `undetected-chromedriver`, `ipython` y `setuptools`.
+- Los avisos salen por `logging` en vez de `print`.
+- **365Scores**: espera 1 segundo entre pedidos en vez de 3.
+
+### Fixed
+- **365Scores**: si no responde o bloquea el pedido, levanta `ThreeSixFiveScoresConnectionError` en vez de quedarse esperando. Un partido inexistente levanta `MatchDoesntHaveInfo`.
+- **SofaScore**: un timeout o corte de conexión levanta `SofaScoreConnectionError`.
+
+### Removed
+- ⚠️ `get_proxy`: no lo usaba ningún módulo.
+
 ## [2.2.0] - 2026-12-19
 
 ### Added

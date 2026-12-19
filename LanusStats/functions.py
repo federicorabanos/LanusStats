@@ -886,6 +886,12 @@ def invalid_type_str_exception(params):
     if type(params) != str:
         raise InvalidStrType(params)
     
+def validate_search(query):
+    """Valida el texto a buscar y le saca los espacios de los costados."""
+    if not isinstance(query, str) or not query.strip():
+        raise InvalidStrType(query)
+    return query.strip()
+
 def get_available_pages():
     """Get available pages inside the scraper functions of this repo
 
@@ -928,49 +934,6 @@ def semicircle(r, h, k):
     # use numpy for array solving of the semicircle equation
     y = k - np.sqrt(r**2 - (x - h)**2)  
     return x, y
-
-def get_proxy():
-    ''' Gets a proxy address.
-
-    Can be used to initialize a Selenium WebDriver to change the address of the\
-    browser. Adapted from https://stackoverflow.com/questions/59409418/how-to-rotate-selenium-webrowser-ip-address.\
-    Randomly chooses one proxy.
-    
-    Returns
-    -------
-    proxy : str
-        In the form <IP address>:<port>
-    '''
-    # Se importan acá porque son pesados y solo los usa esta función
-    from selenium.webdriver.chrome.options import Options
-    from selenium.webdriver.common.by import By
-    import undetected_chromedriver as uc
-    from IPython.display import clear_output
-
-    options = Options()
-    options.add_argument('--headless')
-    driver = uc.Chrome(headless=True,use_subprocess=False,option=options)
-    clear_output()
-    
-    try:
-        driver.get('https://sslproxies.org/')
-        table = driver.find_elements(By.TAG_NAME, 'table')[0]
-        df = pd.read_html(table.get_attribute('outerHTML'))[0]
-        df = df.iloc[np.where(~np.isnan(df['Port']))[0],:] # ignore nans
-
-        ips = df['IP Address'].values
-        ports = df['Port'].astype('int').values
-
-        driver.quit()
-        proxies = list()
-        for i in range(len(ips)):
-            proxies.append('{}:{}'.format(ips[i], ports[i]))
-        i = random.randint(0, len(proxies)-1)
-        return proxies[i]
-    except Exception as e:
-        driver.close()
-        driver.quit()
-        raise e
 
 def get_random_rate_sleep(min, max):
     limit = random.uniform(min, max)

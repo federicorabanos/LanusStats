@@ -11,13 +11,17 @@ permissions:
 
 jobs:
   tests:
-    name: Tests sin red
+    name: Tests sin red (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - run: pip install . pytest
       - run: python -m pytest -q LanusStats/*_regression_test.py
 

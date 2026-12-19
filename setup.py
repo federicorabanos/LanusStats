@@ -4,7 +4,7 @@ from setuptools import find_packages, setup
 HERE = pathlib.Path(__file__).parent
 
 
-VERSION = '2.2.0'
+VERSION = '2.3.0'
 PACKAGE_NAME = 'lanusstats'
 AUTHOR = 'Federico Rábanos'
 AUTHOR_EMAIL = 'lanusstats@gmail.com'
@@ -16,7 +16,7 @@ LONG_DESCRIPTION = (HERE / "README.md").read_text(encoding='utf-8')
 LONG_DESC_TYPE = "text/markdown"
 
 INSTALL_REQUIRES = [
-      'pandas', 'mplsoccer', 'requests', 'matplotlib', 'numpy', 'bs4', 'lxml', 'Pillow', 'curl_cffi>=0.14.0', 'pydoll-python', 'setuptools', 'undetected-chromedriver', 'ipython',
+      'pandas', 'mplsoccer', 'requests', 'matplotlib', 'numpy', 'beautifulsoup4', 'lxml', 'Pillow', 'curl_cffi>=0.14.0', 'pydoll-python',
       ]
 
 setup(
@@ -28,7 +28,7 @@ setup(
     author=AUTHOR,
     author_email=AUTHOR_EMAIL,
     url=URL,
-    python_requires='>=3.8, <3.14',
+    python_requires='>=3.10',
     install_requires=INSTALL_REQUIRES,
     license=LICENSE,
     packages=find_packages(),

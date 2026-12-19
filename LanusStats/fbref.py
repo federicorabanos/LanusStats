@@ -1,3 +1,4 @@
+import logging
 import warnings
 warnings.filterwarnings("ignore")
 from bs4 import BeautifulSoup, Comment
@@ -13,6 +14,8 @@ import atexit
 from concurrent.futures import ThreadPoolExecutor
 from .functions import get_possible_leagues_for_page, possible_stats_exception
 from .exceptions import FbrefConnectionError, PlayerDoesntHaveInfo, MatchDoesntHaveInfo
+
+logger = logging.getLogger(__name__)
 
 if '_HTML_FETCH_EXECUTOR' not in globals():
     _HTML_FETCH_EXECUTOR = ThreadPoolExecutor(max_workers=2)
@@ -83,7 +86,6 @@ class Fbref:
             data: DataFrame with the data of the stats of the teams.
         """
         
-        print("Starting to scrape teams data from Fbref...")
         possible_stats_exception(self.possible_stats, stat)
         leagues = get_possible_leagues_for_page(league, season, 'Fbref')
         
@@ -396,7 +398,6 @@ class Fbref:
             df_data: DataFrame with the data for that particular stat selected as a param
         """
         
-        print("Starting to scrape player data from Fbref...")
         #possible_stats_exception(self.possible_stats, stat)
         
         leagues = get_possible_leagues_for_page(league, season, 'Fbref')
@@ -463,7 +464,7 @@ class Fbref:
         data = pd.DataFrame()
         gk_data = pd.DataFrame()
         for stat in self.possible_stats:
-            print(stat)
+            logger.info('FBRef: %s', stat)
             if stat in ['keepers', 'keepersadv']:
                 placeholder = self.get_player_season_stats(f'{stat}',league, season, False, True)
                 if len(gk_data) == 0:
