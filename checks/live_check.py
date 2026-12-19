@@ -22,6 +22,9 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import pandas as pd
 
+# Usar el código del repo aunque haya otra versión instalada con pip
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 import LanusStats as ls
 from LanusStats import visualizations as viz
 
