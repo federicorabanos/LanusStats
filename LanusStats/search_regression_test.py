@@ -42,11 +42,32 @@ def test_fotmob_fixtures_status_and_score(monkeypatch):
         match(3, utcTime=None, cancelled=True),
     ]
     fotmob = FotMob()
-    monkeypatch.setattr(fotmob, '_get_league_page', lambda *_: {'fixtures': {'allMatches': matches}})
+    monkeypatch.setattr(fotmob, '_get_league_page', lambda *_, **__: {
+        'details': {'selectedSeason': '2026/2027'}, 'fixtures': {'allMatches': matches},
+    })
     df = fotmob.get_fixtures('Premier League', '2026/2027')
     assert df['status'].tolist() == ['finished', 'notstarted', 'canceled']
     assert df.loc[0, ['home_score', 'away_score']].tolist() == [3, 0]
     assert df['home_score'].isna().tolist() == [False, True, True]
+
+
+def test_fotmob_fixtures_join_the_tournaments_of_a_split_season(monkeypatch):
+    available = ['2026 - Clausura', '2026 - Apertura', '2025 - Clausura']
+
+    def page(_, season, warn=True):
+        name = '2026 - Clausura' if season == '2026' else FotMob._normalize_season(season)
+        match = {
+            'id': str(available.index(name)), 'home': {'id': '1', 'name': 'A'}, 'away': {'id': '2', 'name': 'B'},
+            'status': {'utcTime': '2026-08-21T19:00:00Z', 'finished': True, 'scoreStr': '2 - 2', 'reason': {'short': 'Pen'}},
+        }
+        return {'details': {'selectedSeason': name}, 'allAvailableSeasons': available, 'fixtures': {'allMatches': [match]}}
+
+    fotmob = FotMob()
+    monkeypatch.setattr(fotmob, '_get_league_page', page)
+    df = fotmob.get_fixtures('Argentina Primera Division', '2026')
+    assert sorted(df['season']) == ['2026 - Apertura', '2026 - Clausura']
+    assert (df['decided_by'] == 'Pen').all()
+    assert len(fotmob.get_fixtures('Argentina Primera Division', '2026-Apertura')) == 1
 
 
 def sofascore_event(event_id, sport='football'):

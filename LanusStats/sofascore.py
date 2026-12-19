@@ -166,7 +166,7 @@ class SofaScore:
 
         Returns:
             DataFrame with player_id, name, position, country, team_id and team_name,
-            best match first. Empty if nothing was found.
+            best match first, up to 20. Empty if nothing was found.
         """
         rows = []
         for player in self._search(name, 'players'):
@@ -192,7 +192,7 @@ class SofaScore:
             name: Full or partial name. Example: 'Lanus'
 
         Returns:
-            DataFrame with team_id, name, country and gender, best match first. Empty if nothing was found.
+            DataFrame with team_id, name, country and gender, best match first, up to 20. Empty if nothing was found.
         """
         rows = [{
             'team_id': team['id'],
@@ -222,14 +222,16 @@ class SofaScore:
                 'away_name': event['awayTeam']['name'],
                 'home_score': (event.get('homeScore') or {}).get('display'),
                 'away_score': (event.get('awayScore') or {}).get('display'),
+                'home_penalties': (event.get('homeScore') or {}).get('penalties'),
+                'away_penalties': (event.get('awayScore') or {}).get('penalties'),
                 'match_url': f"{self.base_url}football/match/{event.get('slug')}/{event.get('customId')}#id:{event['id']}",
             })
         df = pd.DataFrame(rows, columns=[
             'match_id', 'date', 'tournament', 'round', 'status', 'home_id', 'home_name', 'away_id', 'away_name',
-            'home_score', 'away_score', 'match_url',
+            'home_score', 'away_score', 'home_penalties', 'away_penalties', 'match_url',
         ])
         df['date'] = pd.to_datetime(df['date'], unit='s', utc=True)
-        return df.astype({'home_score': 'Int64', 'away_score': 'Int64'})
+        return df.astype({column: 'Int64' for column in ('home_score', 'away_score', 'home_penalties', 'away_penalties')})
 
     def search_match(self, query: str) -> pd.DataFrame:
         """Search football matches by the name of one or both teams.
@@ -240,8 +242,9 @@ class SofaScore:
         Returns:
             DataFrame with match_id, date (UTC), tournament, status, teams, score and match_url,
             in SofaScore's order of relevance, up to 20 matches. Empty if nothing was found.
+            A match decided on penalties shows only the score before them: use get_fixtures to get the shootout.
         """
-        return self._parse_events(self._search(query, 'events')).drop(columns='round')
+        return self._parse_events(self._search(query, 'events')).drop(columns=['round', 'home_penalties', 'away_penalties'])
 
     def get_fixtures(self, league: str, season: str) -> pd.DataFrame:
         """Get all the matches of a league in a season, played or not. It takes about a second every 30 matches.
@@ -251,7 +254,8 @@ class SofaScore:
             season: Possible season in get_available_season_for_leagues("Sofascore", league)
 
         Returns:
-            DataFrame with match_id, date (UTC), tournament, round, status, teams, score and match_url.
+            DataFrame with match_id, date (UTC), tournament, round, status, teams, score,
+            penalty shootout and match_url.
             A rescheduled match can appear twice: SofaScore keeps the original one as 'postponed'.
         """
         league_id, season_id = self._get_league_season_ids(league, season)

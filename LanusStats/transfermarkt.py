@@ -65,7 +65,7 @@ class Transfermarkt:
 
         Returns:
             df: DataFrame with player_id, name, position, club, age, nationality and market_value,
-                best match first. Empty if nothing was found.
+                best match first, up to 10. Empty if nothing was found.
         """
         rows = []
         for player_id, link, row in self._search(name, 'spieler'):
@@ -75,7 +75,7 @@ class Transfermarkt:
                 'player_id': player_id,
                 'name': link.get_text(strip=True),
                 'position': position.get_text(strip=True) or None,
-                'club': club.get('title') if club else None,
+                'club': club.get('title') if club and club.get('title') != '---' else None,
                 'age': pd.to_numeric(age.get_text(strip=True), errors='coerce'),
                 'nationality': ', '.join(flag.get('title', '') for flag in nationality.find_all('img')) or None,
                 'market_value': value.get_text(strip=True).replace('-', '') or None,
@@ -90,7 +90,8 @@ class Transfermarkt:
             name (str): Full or partial name. Example: 'Lanus'
 
         Returns:
-            df: DataFrame with team_id, name, league, country and market_value, best match first. Empty if nothing was found.
+            df: DataFrame with team_id, name, league, country and market_value, best match first, up to 10.
+                Empty if nothing was found. Transfermarkt doesn't find names with '&' or '/': search 'Brighton', not 'Brighton & Hove Albion'.
         """
         rows = []
         for team_id, link, row in self._search(name, 'verein'):

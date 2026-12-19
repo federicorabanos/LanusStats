@@ -4,7 +4,7 @@
 
 ### Added
 - **Búsqueda**: `search_player` y `search_team` en FotMob, SofaScore y Transfermarkt, y `search_match` en SofaScore. Ya no hace falta copiar los IDs y las URLs a mano.
-- **`get_fixtures(league, season)`** en FotMob y SofaScore: todos los partidos de una temporada con su ID, fecha, estado y resultado. En SofaScore también la URL que piden los métodos de partido.
+- **`get_fixtures(league, season)`** en FotMob y SofaScore: todos los partidos de una temporada con su ID, fecha, estado, resultado y si se definió por penales. En SofaScore también la URL que piden los métodos de partido.
 - Error nuevo: `ThreeSixFiveScoresConnectionError`.
 - Soporte para Python 3.14.
 

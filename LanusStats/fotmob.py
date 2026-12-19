@@ -150,7 +150,7 @@ class FotMob:
     def _search(self, query, group):
         """Opciones del buscador de FotMob para un grupo ('squadMemberSuggest' o 'teamSuggest')."""
         term = quote(validate_search(query), safe='')
-        response = self._get(f'https://apigw.fotmob.com/searchapi/suggest?term={term}&lang=es')
+        response = self._get(f'https://apigw.fotmob.com/searchapi/suggest?term={term}&lang=es&hits=50')
         if response.status_code == 404:
             raise FotMobConnectionError(404, 'buscador')
         try:
@@ -166,7 +166,7 @@ class FotMob:
             name (str): Full or partial name. Example: 'Haaland'
 
         Returns:
-            df: DataFrame with player_id, name, team_id and team_name, best match first. Empty if nothing was found.
+            df: DataFrame with player_id, name, team_id and team_name, best match first, up to 50. Empty if nothing was found.
         """
         rows = [{
             'player_id': int(option['payload']['id']),
@@ -184,12 +184,12 @@ class FotMob:
             name (str): Full or partial name. Example: 'Lanus'
 
         Returns:
-            df: DataFrame with team_id, name, league_id and league_name, best match first. Empty if nothing was found.
+            df: DataFrame with team_id, name, league_id and league_name, best match first, up to 50. Empty if nothing was found.
         """
         rows = [{
             'team_id': int(option['payload']['id']),
             'name': option['text'].split('|')[0],
-            'league_id': option['payload'].get('leagueId'),
+            'league_id': option['payload'].get('leagueId') or None,  # 0 en selecciones
             'league_name': option['payload'].get('leagueName') or None,
         } for option in self._search(name, 'teamSuggest')]
         df = pd.DataFrame(rows, columns=['team_id', 'name', 'league_id', 'league_name'])
@@ -205,7 +205,7 @@ class FotMob:
             return f'20{short.group(1)}/20{short.group(2)}'
         return re.sub(r'^(\d{4})\s*-\s*(\D.*)$', r'\1 - \2', season)
 
-    def _get_league_page(self, league_id, season):
+    def _get_league_page(self, league_id, season, warn=True):
         """Página de una liga en una temporada. Si la temporada no existe, levanta InvalidSeasonException."""
         name = self._normalize_season(season)
         props = self._get_page_props(f'/leagues/{league_id}/table/x?season={quote(name, safe="")}')
@@ -221,7 +221,8 @@ class FotMob:
             name = next((s for s in available if s.startswith(f'{name} - ')), None)
             if name is None:
                 raise InvalidSeasonException(season, available)
-            logger.warning('[FotMob] La temporada %s está dividida en torneos, se usa "%s".', season, name)
+            if warn:
+                logger.warning('[FotMob] La temporada %s está dividida en torneos, se usa "%s".', season, name)
             props = self._get_page_props(f'/leagues/{league_id}/table/x?season={quote(name, safe="")}')
         # FotMob devuelve la temporada actual, sin avisar, si no reconoce la pedida
         if props['details']['selectedSeason'] != name:
@@ -272,22 +273,40 @@ class FotMob:
             season (str): Possible season in get_available_season_for_leagues("Fotmob", league)
 
         Returns:
-            df: DataFrame with match_id, date (UTC), round, status, home/away id, name and score.
-                status is 'finished', 'inprogress', 'notstarted' or 'canceled'.
+            df: DataFrame with match_id, season, date (UTC), round, status, home/away id, name and score, and decided_by.
+                If the season is split in tournaments ('2026') it has the matches of all of them.
+                status is 'finished', 'inprogress', 'notstarted', 'postponed' or 'canceled'.
+                decided_by is 'FT', 'AET' (extra time), 'Pen' (penalties, not included in the score) or
+                'AW' (awarded: the score is not the one on the pitch).
         """
         league_id = get_possible_leagues_for_page(league, None, 'Fotmob')[league]['id']
-        matches = (self._get_league_page(league_id, season).get('fixtures') or {}).get('allMatches') or []
+        pages = [self._get_league_page(league_id, season, warn=False)]
+        selected = pages[0]['details']['selectedSeason']
+        year, _, stage = selected.partition(' - ')
+        if stage and self._normalize_season(season) == year:
+            pages += [
+                self._get_league_page(league_id, other)
+                for other in pages[0]['allAvailableSeasons'] if other.startswith(f'{year} - ') and other != selected
+            ]
+        matches = [
+            (page['details']['selectedSeason'], match)
+            for page in pages for match in (page.get('fixtures') or {}).get('allMatches') or []
+        ]
 
         rows = []
-        for match in matches:
+        for season_name, match in matches:
             status = match['status']
+            reason = status.get('reason') or {}
             state = next((
                 label for key, label in (('cancelled', 'canceled'), ('finished', 'finished'), ('started', 'inprogress'))
                 if status.get(key)
             ), 'notstarted')
+            if state == 'canceled' and 'postponed' in (reason.get('longKey') or '').lower():
+                state = 'postponed'
             score = re.fullmatch(r'(\d+) - (\d+)', status.get('scoreStr') or '')
             rows.append({
                 'match_id': int(match['id']),
+                'season': season_name,
                 'date': status.get('utcTime'),
                 'round': match.get('roundName') or match.get('round'),
                 'status': state,
@@ -297,12 +316,15 @@ class FotMob:
                 'away_name': match['away']['name'],
                 'home_score': int(score.group(1)) if score else None,
                 'away_score': int(score.group(2)) if score else None,
+                'decided_by': reason.get('short') if state == 'finished' else None,
             })
         df = pd.DataFrame(rows, columns=[
-            'match_id', 'date', 'round', 'status', 'home_id', 'home_name', 'away_id', 'away_name', 'home_score', 'away_score',
+            'match_id', 'season', 'date', 'round', 'status', 'home_id', 'home_name', 'away_id', 'away_name',
+            'home_score', 'away_score', 'decided_by',
         ])
         df['date'] = pd.to_datetime(df['date'], utc=True, format='ISO8601')
-        return df.astype({'home_score': 'Int64', 'away_score': 'Int64'})
+        df = df.astype({'home_score': 'Int64', 'away_score': 'Int64'})
+        return df.drop_duplicates('match_id').sort_values('date', ignore_index=True)
 
     def get_season_tables(self, league, season, table='all'):
         """Get standing tables from a list of possible ones from a certain season in a league.

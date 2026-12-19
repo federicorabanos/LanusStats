@@ -82,6 +82,8 @@ def fotmob():
     league, season = 'Premier League', '2025/2026'
     yield 'search_player', lambda: equal(fm.search_player('haaland').iloc[0]['player_id'], HAALAND_FOTMOB)
     yield 'search_team', lambda: equal(fm.search_team('lanus').iloc[0]['name'], 'Lanús')
+    yield 'search_player (muchos)', lambda: table(fm.search_player('martinez'), 20, 'player_id', 'name')
+    yield 'get_fixtures (Apertura y Clausura)', lambda: equal(fm.get_fixtures('Argentina Primera Division', '2025')['season'].nunique(), 2)
     yield 'search_player (sin resultados)', lambda: equal(len(fm.search_player('zzzzqqq')), 0)
     yield 'get_fixtures', lambda: table(fm.get_fixtures(league, season), 380, 'match_id', 'date', 'home_score')
     yield 'get_match_shotmap', lambda: table(fm.get_match_shotmap(FOTMOB_MATCH), 28, 'x', 'y', 'expectedGoals', 'teamName')
