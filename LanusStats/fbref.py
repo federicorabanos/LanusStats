@@ -12,7 +12,7 @@ import re
 import atexit
 from concurrent.futures import ThreadPoolExecutor
 from .functions import get_possible_leagues_for_page, possible_stats_exception
-from .exceptions import PlayerDoesntHaveInfo, MatchDoesntHaveInfo
+from .exceptions import FbrefConnectionError, PlayerDoesntHaveInfo, MatchDoesntHaveInfo
 
 if '_HTML_FETCH_EXECUTOR' not in globals():
     _HTML_FETCH_EXECUTOR = ThreadPoolExecutor(max_workers=2)
@@ -375,6 +375,8 @@ class Fbref:
             result = _execute_fetch()
         else:
             result = _HTML_FETCH_EXECUTOR.submit(_execute_fetch).result()
+        if '<title>Just a moment' in result:
+            raise FbrefConnectionError(full_url)
         time.sleep(3)  # FBRef limita la cantidad de pedidos por minuto
         if '<table' in result:
             self._html_cache[full_url] = (time.monotonic(), result)

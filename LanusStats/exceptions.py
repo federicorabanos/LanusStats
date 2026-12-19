@@ -47,6 +47,11 @@ class FotMobTimeoutError(Exception):
     def __init__(self, url):
         super().__init__(f"Timeout al hacer request a: {url}")
 
+class FbrefConnectionError(Exception):
+    """Raised when Cloudflare doesn't let the browser through to FBRef."""
+    def __init__(self, url):
+        super().__init__(f"Cloudflare bloqueó el acceso a {url}. Probar más tarde o desde otra red.")
+
 class DataFactoryConnectionError(Exception):
     """Raised when the DataFactory server doesn't respond."""
     def __init__(self, detail):

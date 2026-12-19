@@ -318,6 +318,8 @@ class FotMob:
             shotmap['teamName'] = np.where(shotmap['teamId'] == id_team1, team1, team2)
             shotmap['vs teamName'] = np.where(shotmap['teamId'] == id_team1, team2, team1)
 
+        # FotMob no informa el arquero en todos los partidos
+        shotmap['keeperName'] = None
         players = (data.get('content', {}) or {}).get('playerStats') or {}
         if players and 'keeperId' in shotmap.columns:
             keeper_id_to_name = {
