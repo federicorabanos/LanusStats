@@ -159,6 +159,10 @@ class FotMob:
         if props is None:
             raise FotMobConnectionError(404, f'liga {league_id}')
         available = props.get('allAvailableSeasons') or []
+        if (league_id, name) == (50, '2021'):
+            # La Euro que se jugó en 2021 figura como 2020 en FotMob
+            name = '2020'
+            props = self._get_page_props(f'/leagues/{league_id}/table/x?season={name}')
         if name not in available:
             # Un año solo ('2025') en una liga de torneos cortos es el último de ese año
             name = next((s for s in available if s.startswith(f'{name} - ')), None)

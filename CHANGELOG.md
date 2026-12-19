@@ -17,7 +17,7 @@
 - **FBRef**: cada página tarda unos 12 s en vez de 22, y las repetidas salen de caché por 10 minutos.
 
 ### Fixed
-- **FotMob**: vuelven a andar los métodos de partidos, ligas y jugadores. Se corrigen los IDs de Liga Profesional, Copa de la Liga y Colombia en varias temporadas.
+- **FotMob**: vuelven a andar los métodos de partidos, ligas y jugadores. Se corrigen los IDs de Liga Profesional, Copa de la Liga y Colombia en varias temporadas, y la tabla de la Euro 2021 (FotMob la llama 2020).
 - **SofaScore**: Bolivia `2026` devolvía los datos de 2025.
 - **Transfermarkt**: `get_player_played_data`, `get_player_positions_played` y `get_player_market_value`.
 - **365Scores**: `get_league_top_players_stats`, `get_general_match_stats` y los heatmaps de visitantes.

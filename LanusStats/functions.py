@@ -721,7 +721,7 @@ def get_possible_leagues(league, season, page):
             'Euros': {
                 'id': 50,
                 'seasons': {
-                    '2024': 18307, '2021': 12715, '2016': 8479
+                    '2024': 18307, '2021': 12715, '2020': 12715, '2016': 8479
                 }
             },
             'Champions League': {
