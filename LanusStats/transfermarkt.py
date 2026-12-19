@@ -253,7 +253,7 @@ class Transfermarkt:
         response = requests.get(f'https://www.transfermarkt.com.ar/ceapi/marketValueDevelopment/graph/{player_id}', headers=request_headers)
         time.sleep(3)
         values = pd.DataFrame(response.json()['list'])
-        values['wappen'] = values['wappen'].apply(lambda x: np.NAN if x == '' else x).ffill()
+        values['wappen'] = values['wappen'].apply(lambda x: np.nan if x == '' else x).ffill()
         player_name = response.json()['details_url'].split('/')[1].replace('-', ' ').title()
         values['player'] = player_name
         return values
