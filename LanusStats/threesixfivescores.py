@@ -5,7 +5,7 @@ from PIL import Image
 import re
 from io import BytesIO
 from .functions import get_possible_leagues_for_page
-from .exceptions import MatchDoesntHaveInfo
+from .exceptions import MatchDoesntHaveInfo, PlayerDoesntHaveInfo
 from .config import headers
 import time
 import numpy as np
@@ -35,7 +35,9 @@ class ThreeSixFiveScores:
         response = requests.get(f'https://webws.365scores.com/web/stats/?appTypeId=5&langId=29&timezoneName=America/Buenos_Aires&userCountryId=382&competitions={league_id}&competitors=&withSeasons=true', headers=headers)
         time.sleep(3)
         stats = response.json()
-        general_stats = stats['stats']
+        general_stats = ((stats.get('stats') or {}).get('athletesStats') or {}).get('tables', [])
+        if not general_stats:
+            print(f'365Scores no tiene estadísticas de jugadores para {league} en este momento.')
         total_df = pd.DataFrame()
         for i in range(len(general_stats)):
             objeto = general_stats[i]
@@ -203,14 +205,9 @@ class ThreeSixFiveScores:
         Returns:
             df_total: DataFrame with the data from both teams in a match.
         """
-        match_data = self.get_match_data(match_url)
-        values = ['home', 'away']
-        df_total = pd.DataFrame()
-        for value in values:
-            df = pd.DataFrame(match_data[f'{value}Competitor']['statistics'])[['name', 'categoryName', 'value']]
-            df['equipo'] = match_data[f'{value}Competitor']['name']
-            df_total = pd.concat([df_total, df]).reset_index(drop=True)
-        return df_total
+        match_stats = self.get_match_general_stats(match_url)
+        df_total = match_stats[['name', 'categoryName', 'value', 'team_name']].rename(columns={'team_name': 'equipo'})
+        return df_total.reset_index(drop=True)
 
     def get_player_heatmap_match(self, player, match_url):
         """Get player heatmap for a certain match.
@@ -223,14 +220,20 @@ class ThreeSixFiveScores:
             heatmap_image: Image of the
         """
         match_data = self.get_match_data(match_url)
-        players = match_data['homeCompetitor']['lineups']['members']
+        players = [
+            member
+            for side in ('home', 'away')
+            for member in (match_data[f'{side}Competitor'].get('lineups') or {}).get('members', [])
+        ]
+        if not any('heatMap' in member for member in players):
+            raise MatchDoesntHaveInfo(match_url)
         df_players = pd.DataFrame(players)
         players_total = pd.DataFrame(match_data['members'])
         df_players = df_players.merge(players_total, on='id', how='left')
-        try:
-            heatmap = requests.get(df_players[df_players['name'] == player].heatMap.iloc[0], headers=headers)
-            time.sleep(3)
-        except AttributeError:
-            raise MatchDoesntHaveInfo(match_url)
+        heatmap_urls = df_players.loc[df_players['name'] == player, 'heatMap'].dropna()
+        if heatmap_urls.empty:
+            raise PlayerDoesntHaveInfo(player)
+        heatmap = requests.get(heatmap_urls.iloc[0], headers=headers)
+        time.sleep(3)
         heatmap_image = Image.open(BytesIO(heatmap.content))
         return heatmap_image
