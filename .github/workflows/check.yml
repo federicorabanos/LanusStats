@@ -24,17 +24,17 @@ jobs:
   live:
     name: ${{ matrix.module }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        module: [fotmob, sofascore, transfermarkt, 365scores, fbref, datafactory]
+        # SofaScore, Transfermarkt y FBRef bloquean las IP de GitHub: se chequean
+        # desde una conexión hogareña con `python checks/live_check.py`
+        module: [fotmob, 365scores]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install .
-      # --ci: algunas fuentes bloquean las IP de GitHub, y eso no es una falla de la librería.
-      # xvfb: FBRef necesita un Chrome con pantalla.
-      - run: xvfb-run -a python checks/live_check.py --ci ${{ matrix.module }}
+      - run: python checks/live_check.py ${{ matrix.module }}

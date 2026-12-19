@@ -3,10 +3,12 @@ Chequea los métodos principales de cada módulo contra las fuentes reales.
 
     python checks/live_check.py                    # todo
     python checks/live_check.py fotmob sofascore   # solo algunos módulos
-    python checks/live_check.py --ci               # un bloqueo de IP no cuenta como falla
 
 No alcanza con que un método no dé error: cada uno valida que los datos tengan sentido.
-Termina con código 1 si algún método falla.
+Termina con código 1 si algún método falla o la fuente bloquea los pedidos.
+
+SofaScore, Transfermarkt y FBRef bloquean las IP de la nube: hay que correrlo desde una
+conexión hogareña. GitHub Actions solo chequea FotMob y 365Scores (.github/workflows/check.yml).
 """
 import argparse
 import contextlib
@@ -36,7 +38,7 @@ FOTMOB_MATCH_KEEPERS = 5795525  # Arsenal - Manchester City, 2026/27: informa el
 HAALAND_FOTMOB = 737066
 MORENO_TM = '456617'
 
-BLOCKED = (ls.SofaScoreConnectionError, ls.FotMobConnectionError, ls.FbrefConnectionError)
+BLOCKED = (ls.SofaScoreConnectionError, ls.FotMobConnectionError, ls.FbrefConnectionError, ls.TransfermarktConnectionError)
 KNOWN_DOWN = (ls.DataFactoryConnectionError,)
 
 
@@ -187,7 +189,6 @@ def run(check, retries=1):
 def main():
     parser = argparse.ArgumentParser(description='Chequea LanusStats contra las fuentes reales.')
     parser.add_argument('modules', nargs='*', help=f'módulos a chequear: {", ".join(MODULES)}')
-    parser.add_argument('--ci', action='store_true', help='un bloqueo de IP no cuenta como falla')
     args = parser.parse_args()
     unknown = set(args.modules) - set(MODULES)
     if unknown:
@@ -208,7 +209,7 @@ def main():
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as file:
             file.write(f'## {summary}\n\n| Estado | Módulo | Método | Tiempo | Detalle |\n|---|---|---|---|---|\n')
             file.writelines('| ' + ' | '.join(row) + ' |\n' for row in rows)
-    return 1 if count['FALLA'] or (count['BLOQUEADO'] and not args.ci) else 0
+    return 1 if count['FALLA'] or count['BLOQUEADO'] else 0
 
 
 if __name__ == '__main__':
