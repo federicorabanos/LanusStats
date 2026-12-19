@@ -10,6 +10,34 @@ sofascore = ls.SofaScore()
 
 ---
 
+## Búsqueda
+
+### `search_player()`, `search_team()` y `search_match()`
+
+Buscan por nombre, solo en fútbol, con el mejor resultado primero (hasta 20). Si no hay resultados, el DataFrame viene vacío.
+
+```python
+sofascore.search_player("Haaland")     # player_id, name, position, country, team_id, team_name
+sofascore.search_team("Lanus")         # team_id, name, country, gender
+df = sofascore.search_match("Lanus Boca")
+
+sofascore.get_match_shotmap(df.loc[0, "match_url"])
+```
+
+`search_match()` devuelve hasta 20 partidos con `match_id`, `date` (UTC), `tournament`, `status`, equipos, resultado y `match_url`. Puede mezclar primera, femenino y reserva: se distinguen por `tournament`. No informa los penales: para eso está `get_fixtures()`.
+
+### `get_fixtures()`
+
+Todos los partidos de una liga en una temporada, jugados o no. Tarda alrededor de 1 segundo cada 30 partidos.
+
+```python
+df = sofascore.get_fixtures(league="Premier League", season="26/27")
+```
+
+**Retorna:** `pd.DataFrame` con las mismas columnas que `search_match()` más `round`, `home_penalties` y `away_penalties`. Un partido reprogramado puede aparecer dos veces, la original como `postponed`.
+
+---
+
 ## Datos de partidos
 
 La mayoría de los métodos reciben la URL completa del partido. Ejemplo:

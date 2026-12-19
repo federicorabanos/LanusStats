@@ -41,7 +41,8 @@ FOTMOB_MATCH_KEEPERS = 5795525  # Arsenal - Manchester City, 2026/27: informa el
 HAALAND_FOTMOB = 737066
 MORENO_TM = '456617'
 
-BLOCKED = (ls.SofaScoreConnectionError, ls.FotMobConnectionError, ls.FbrefConnectionError, ls.TransfermarktConnectionError)
+BLOCKED = (ls.SofaScoreConnectionError, ls.FotMobConnectionError, ls.FbrefConnectionError, ls.TransfermarktConnectionError,
+           ls.ThreeSixFiveScoresConnectionError)
 KNOWN_DOWN = (ls.DataFactoryConnectionError,)
 
 
@@ -79,6 +80,12 @@ def figure(_):
 def fotmob():
     fm = ls.FotMob()
     league, season = 'Premier League', '2025/2026'
+    yield 'search_player', lambda: equal(fm.search_player('haaland').iloc[0]['player_id'], HAALAND_FOTMOB)
+    yield 'search_team', lambda: equal(fm.search_team('lanus').iloc[0]['name'], 'Lanús')
+    yield 'search_player (muchos)', lambda: table(fm.search_player('martinez'), 20, 'player_id', 'name')
+    yield 'get_fixtures (Apertura y Clausura)', lambda: equal(fm.get_fixtures('Argentina Primera Division', '2025')['season'].nunique(), 2)
+    yield 'search_player (sin resultados)', lambda: equal(len(fm.search_player('zzzzqqq')), 0)
+    yield 'get_fixtures', lambda: table(fm.get_fixtures(league, season), 380, 'match_id', 'date', 'home_score')
     yield 'get_match_shotmap', lambda: table(fm.get_match_shotmap(FOTMOB_MATCH), 28, 'x', 'y', 'expectedGoals', 'teamName')
     yield 'get_match_shotmap (arqueros)', lambda: table(fm.get_match_shotmap(FOTMOB_MATCH_KEEPERS), 5, 'x', 'y', 'keeperName')
     yield 'get_general_match_stats', lambda: table(fm.get_general_match_stats(FOTMOB_MATCH), 20, 'title', 'home', 'away')
@@ -96,6 +103,17 @@ def fotmob():
 def sofascore():
     ss = ls.SofaScore()
     player = 'Santiago Sosa'
+
+    def searched_match():
+        match = ss.search_match('Banfield Racing').iloc[0]
+        assert {'Banfield', 'Racing Club'} == {match['home_name'], match['away_name']}, 'trajo otros equipos'
+        return equal(ss.get_team_names(match['match_url']), (match['home_name'], match['away_name']))
+
+    yield 'search_player', lambda: equal(ss.search_player('haaland').iloc[0]['name'], 'Erling Haaland')
+    yield 'search_team', lambda: equal(ss.search_team('lanus').iloc[0]['team_id'], 3218)
+    yield 'search_match', searched_match
+    yield 'search_match (otro deporte)', lambda: equal(len(ss.search_match('federer nadal')), 0)
+    yield 'get_fixtures', lambda: table(ss.get_fixtures('Premier League', '25/26'), 380, 'match_url', 'date', 'round', 'home_score')
     yield 'get_match_data', lambda: keys(ss.get_match_data(SOFASCORE_MATCH), 'event')
     yield 'get_team_names', lambda: equal(ss.get_team_names(SOFASCORE_MATCH), ('Banfield', 'Racing Club'))
     yield 'get_match_shotmap', lambda: table(ss.get_match_shotmap(SOFASCORE_MATCH), 20, 'x', 'y', 'shotType', 'teamName')
@@ -113,6 +131,9 @@ def sofascore():
 def transfermarkt():
     tm = ls.Transfermarkt()
     name = 'Marcelino Moreno'
+    yield 'search_player', lambda: equal(str(tm.search_player(name).iloc[0]['player_id']), MORENO_TM)
+    yield 'search_team', lambda: equal(tm.search_team('lanus').iloc[0]['team_id'], 333)
+    yield 'search_player (sin resultados)', lambda: equal(len(tm.search_player('zzzzqqq')), 0)
     yield 'get_player_market_value', lambda: table(tm.get_player_market_value(MORENO_TM), 10, 'y', 'datum_mw', 'verein')
     yield 'get_player_transfer_history', lambda: table(tm.get_player_transfer_history(MORENO_TM), 3, 'club_from', 'club_to')
     yield 'get_player_played_data', lambda: table(tm.get_player_played_data(name, MORENO_TM), 40, 'Competition', 'Club', 'Played', 'Minutes played')

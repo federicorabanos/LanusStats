@@ -55,6 +55,11 @@ class TransfermarktConnectionError(Exception):
             "Puede ser un bloqueo por IP (nube/datacenter): probar más tarde o desde otra red."
         )
 
+class ThreeSixFiveScoresConnectionError(Exception):
+    """Raised when 365Scores blocks the request or doesn't respond."""
+    def __init__(self, detail):
+        super().__init__(f"365Scores no respondió ({detail}). Probar más tarde o desde otra red.")
+
 class FbrefConnectionError(Exception):
     """Raised when Cloudflare doesn't let the browser through to FBRef."""
     def __init__(self, url):

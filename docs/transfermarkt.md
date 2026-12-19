@@ -10,6 +10,21 @@ transfermarkt = ls.Transfermarkt()
 
 ---
 
+## Búsqueda
+
+### `search_player()` y `search_team()`
+
+Buscan por nombre y devuelven el ID que piden los demás métodos, con el mejor resultado primero (hasta 10). Si no hay resultados, el DataFrame viene vacío.
+
+El buscador de Transfermarkt no encuentra nombres con `&` o `/`: conviene buscar `"Brighton"` y no `"Brighton & Hove Albion"`.
+
+```python
+transfermarkt.search_player("Marcelino Moreno")  # player_id, name, position, club, age, nationality, market_value
+transfermarkt.search_team("Lanus")               # team_id, name, league, country, market_value
+```
+
+---
+
 ## Datos de ligas y equipos
 
 ### `get_league_teams_valuations()`

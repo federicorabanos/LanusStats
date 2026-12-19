@@ -1,9 +1,10 @@
 import time
 from datetime import datetime
 from typing import Optional
+from urllib.parse import quote
 import numpy as np
 from curl_cffi import requests as cffi_requests
-from .functions import get_possible_leagues_for_page, pd, get_random_rate_sleep
+from .functions import get_possible_leagues_for_page, pd, get_random_rate_sleep, validate_search
 from .exceptions import InvalidSeasonException, InvalidStrType, MatchDoesntHaveInfo, PlayerDoesntHaveInfo, SofaScoreConnectionError
 
 
@@ -119,14 +120,17 @@ class SofaScore:
             Parsed JSON response as a dict.
 
         Raises:
-            SofaScoreConnectionError: SofaScore blocked the request
-                (403/429 bot-detection challenge), whether the block came
+            SofaScoreConnectionError: SofaScore didn't respond, or blocked
+                the request (403/429 bot-detection challenge), whether the block came
                 back as SofaScore's own JSON error body or as a non-JSON
                 page from an upstream WAF/CDN.
         """
         session = self._ensure_session()
         url = f'{self.base_url}{path}'
-        response = session.get(url, timeout=20)
+        try:
+            response = session.get(url, timeout=20)
+        except cffi_requests.exceptions.RequestException as e:
+            raise SofaScoreConnectionError(f'sin respuesta ({type(e).__name__})')
 
         if response.status_code in (403, 429):
             try:
@@ -147,6 +151,127 @@ class SofaScore:
 
         time.sleep(get_random_rate_sleep(0.5, 1.5))
         return data
+
+    def _search(self, query: str, kind: str) -> list:
+        """Search results of one kind ('players', 'teams' or 'events'), best match first."""
+        query = quote(validate_search(query), safe='')
+        results = self.sofascore_request(f'api/v1/search/{kind}?q={query}&page=0').get('results') or []
+        return [result['entity'] for result in results]
+
+    def search_player(self, name: str) -> pd.DataFrame:
+        """Search football players by name.
+
+        Args:
+            name: Full or partial name. Example: 'Haaland'
+
+        Returns:
+            DataFrame with player_id, name, position, country, team_id and team_name,
+            best match first, up to 20. Empty if nothing was found.
+        """
+        rows = []
+        for player in self._search(name, 'players'):
+            team = player.get('team') or {}
+            # El buscador mezcla deportes
+            if (team.get('sport') or {}).get('slug', 'football') != 'football':
+                continue
+            rows.append({
+                'player_id': player['id'],
+                'name': player['name'],
+                'position': player.get('position'),
+                'country': (player.get('country') or {}).get('name'),
+                'team_id': team.get('id'),
+                'team_name': team.get('name'),
+            })
+        df = pd.DataFrame(rows, columns=['player_id', 'name', 'position', 'country', 'team_id', 'team_name'])
+        return df.astype({'team_id': 'Int64'})
+
+    def search_team(self, name: str) -> pd.DataFrame:
+        """Search football teams by name.
+
+        Args:
+            name: Full or partial name. Example: 'Lanus'
+
+        Returns:
+            DataFrame with team_id, name, country and gender, best match first, up to 20. Empty if nothing was found.
+        """
+        rows = [{
+            'team_id': team['id'],
+            'name': team['name'],
+            'country': (team.get('country') or {}).get('name'),
+            'gender': team.get('gender'),
+        } for team in self._search(name, 'teams') if (team.get('sport') or {}).get('slug', 'football') == 'football']
+        return pd.DataFrame(rows, columns=['team_id', 'name', 'country', 'gender'])
+
+    def _parse_events(self, events: list) -> pd.DataFrame:
+        """DataFrame of matches, with the match_url that the match methods need."""
+        rows = []
+        for event in events:
+            tournament = event.get('tournament') or {}
+            category = (tournament.get('uniqueTournament') or tournament).get('category') or tournament.get('category') or {}
+            if (category.get('sport') or {}).get('slug', 'football') != 'football':
+                continue
+            rows.append({
+                'match_id': event['id'],
+                'date': event.get('startTimestamp'),
+                'tournament': (tournament.get('uniqueTournament') or tournament).get('name'),
+                'round': (event.get('roundInfo') or {}).get('name') or (event.get('roundInfo') or {}).get('round'),
+                'status': (event.get('status') or {}).get('type'),
+                'home_id': event['homeTeam']['id'],
+                'home_name': event['homeTeam']['name'],
+                'away_id': event['awayTeam']['id'],
+                'away_name': event['awayTeam']['name'],
+                'home_score': (event.get('homeScore') or {}).get('display'),
+                'away_score': (event.get('awayScore') or {}).get('display'),
+                'home_penalties': (event.get('homeScore') or {}).get('penalties'),
+                'away_penalties': (event.get('awayScore') or {}).get('penalties'),
+                'match_url': f"{self.base_url}football/match/{event.get('slug')}/{event.get('customId')}#id:{event['id']}",
+            })
+        df = pd.DataFrame(rows, columns=[
+            'match_id', 'date', 'tournament', 'round', 'status', 'home_id', 'home_name', 'away_id', 'away_name',
+            'home_score', 'away_score', 'home_penalties', 'away_penalties', 'match_url',
+        ])
+        df['date'] = pd.to_datetime(df['date'], unit='s', utc=True)
+        return df.astype({column: 'Int64' for column in ('home_score', 'away_score', 'home_penalties', 'away_penalties')})
+
+    def search_match(self, query: str) -> pd.DataFrame:
+        """Search football matches by the name of one or both teams.
+
+        Args:
+            query: Team or teams. Example: 'Lanus' or 'Lanus Boca'
+
+        Returns:
+            DataFrame with match_id, date (UTC), tournament, status, teams, score and match_url,
+            in SofaScore's order of relevance, up to 20 matches. Empty if nothing was found.
+            A match decided on penalties shows only the score before them: use get_fixtures to get the shootout.
+        """
+        return self._parse_events(self._search(query, 'events')).drop(columns=['round', 'home_penalties', 'away_penalties'])
+
+    def get_fixtures(self, league: str, season: str) -> pd.DataFrame:
+        """Get all the matches of a league in a season, played or not. It takes about a second every 30 matches.
+
+        Args:
+            league: Possible leagues in get_available_leagues("Sofascore")
+            season: Possible season in get_available_season_for_leagues("Sofascore", league)
+
+        Returns:
+            DataFrame with match_id, date (UTC), tournament, round, status, teams, score,
+            penalty shootout and match_url.
+            A rescheduled match can appear twice: SofaScore keeps the original one as 'postponed'.
+        """
+        league_id, season_id = self._get_league_season_ids(league, season)
+        events = []
+        for direction in ('last', 'next'):
+            page, has_next = 0, True
+            while has_next:
+                data = self.sofascore_request(
+                    f'api/v1/unique-tournament/{league_id}/season/{season_id}/events/{direction}/{page}'
+                )
+                # Sin partidos en esa dirección SofaScore responde un 404 en JSON
+                events += data.get('events') or []
+                has_next = data.get('hasNextPage', False)
+                page += 1
+        df = self._parse_events(events).drop_duplicates('match_id')
+        return df.sort_values('date', ignore_index=True)
 
     def _get_league_season_ids(self, league: str, season: str) -> tuple:
         """Return (league_id, season_id), asking SofaScore when the season isn't in functions.py."""
@@ -305,7 +430,6 @@ class SofaScore:
             df = pd.concat([df, new_df])
 
             if data.get('page') == data.get('pages'):
-                print('End of the pages')
                 break
             offset += 100
 

@@ -13,6 +13,32 @@ fotmob = ls.FotMob()
 
 ---
 
+## Búsqueda
+
+### `search_player()` y `search_team()`
+
+Buscan por nombre y devuelven el ID que piden los demás métodos, con el mejor resultado primero (hasta 50). Si no hay resultados, el DataFrame viene vacío.
+
+```python
+fotmob.search_player("Haaland")  # player_id, name, team_id, team_name
+fotmob.search_team("Lanus")      # team_id, name, league_id, league_name
+```
+
+### `get_fixtures()`
+
+Todos los partidos de una liga en una temporada, jugados o no.
+
+```python
+df = fotmob.get_fixtures(league="Premier League", season="2026/2027")
+```
+
+**Retorna:** `pd.DataFrame` con `match_id`, `season`, `date` (UTC), `round`, `status` (`finished`, `inprogress`, `notstarted`, `postponed` o `canceled`), `home_id`, `home_name`, `away_id`, `away_name`, `home_score`, `away_score` y `decided_by`.
+
+- En ligas con torneos cortos, `"2026"` trae Apertura y Clausura (se distinguen por `season`) y `"2026-Apertura"` solo ese.
+- `decided_by` es `FT`, `AET` (alargue), `Pen` (penales, que no están en el resultado) o `AW` (partido dado por ganado: el resultado no es el de la cancha).
+
+---
+
 ## Tablas de liga
 
 ### `get_season_tables()`
