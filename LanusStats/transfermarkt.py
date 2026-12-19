@@ -8,6 +8,17 @@ from .functions import get_possible_leagues
 from .exceptions import PlayerDoesntHaveInfo
 
 
+TMAPI_URL = 'https://tmapi-alpha.transfermarkt.technology'
+
+# positionId que usa Transfermarkt en los datos por partido
+POSITIONS = {
+    1: 'Goalkeeper', 2: 'Sweeper', 3: 'Centre-Back', 4: 'Left-Back', 5: 'Right-Back',
+    6: 'Defensive Midfield', 7: 'Central Midfield', 8: 'Right Midfield', 9: 'Left Midfield',
+    10: 'Attacking Midfield', 11: 'Left Winger', 12: 'Right Winger', 13: 'Second Striker',
+    14: 'Centre-Forward',
+}
+
+
 class Transfermarkt:
     
     def __init__(self):
@@ -151,25 +162,90 @@ class Transfermarkt:
         final_df = pd.concat([transfer_df, df_from, df_to], axis=1)
         return final_df
     
-    def get_player_positions_played(self, player_name, player_id):
-        player_name = self.parse_name(player_name)
-        url = f'https://www.transfermarkt.co.uk/{player_name}/leistungsdaten/spieler/{player_id}/plus/0?saison=ges'
-        soup = self.transfermarkt_request_to_soup(url)
-        try:
-            table = soup.find_all('table')[2]
-        except IndexError:
-            raise(PlayerDoesntHaveInfo(url))
-        headers = ['Position', 'Matches', 'Goals', 'Assists']
+    def _get_names(self, resource, ids):
+        """Map ids to names for 'clubs' or 'competitions'. Falls back to the id if it isn't found."""
+        ids = sorted({str(i) for i in ids})
+        names = {i: i for i in ids}
+        for start in range(0, len(ids), 50):
+            response = requests.get(
+                f'{TMAPI_URL}/{resource}',
+                params={'ids[]': ids[start:start + 50]}, headers=request_headers, timeout=20,
+            )
+            if response.ok:
+                names.update({str(item['id']): item['name'] for item in response.json()['data']})
+        return names
+
+    def _get_player_matches(self, player_id, include_national):
+        """One row per match of the player's squads, whether he played or not."""
+        url = f'https://www.transfermarkt.com.ar/ceapi/performance-game/{player_id}'
+        response = requests.get(url, headers=request_headers, timeout=30)
+        performance = (response.json().get('data') or {}).get('performance') if response.ok else None
+        if not performance:
+            raise PlayerDoesntHaveInfo(url)
 
         rows = []
-        for row in table.find_all('tr')[1:]:
-            cols = row.find_all('td')
-            cols = [col.get_text(strip=True) for col in cols]
-            rows.append(cols)
+        for match in performance:
+            game, clubs, stats = match['gameInformation'], match['clubsInformation'], match['statistics']
+            if game['isNationalGame'] and not include_national:
+                continue
+            general, goals = stats['generalStatistics'], stats['goalStatistics']
+            cards, time_played = stats['cardStatistics'], stats['playingTimeStatistics']
+            rows.append({
+                'match_id': game['gameId'],
+                'date': (game['date'].get('dateTimeLocalized') or game['date']['dateTimeUTC'] or '')[:10],
+                'season': game['season']['display'],
+                'competition': game['competitionId'],
+                'matchday': game['gameDay'],
+                'venue': clubs['club']['venue'],
+                'club': str(clubs['club']['clubId']),
+                'opponent': str(clubs['opponent']['clubId']),
+                'goals_for': clubs['club']['goalsTotal'],
+                'goals_against': clubs['opponent']['goalsTotal'],
+                'state': general['participationState'],
+                'position': POSITIONS.get(general['positionId']),
+                'started': bool(time_played.get('isStarting')),
+                'subbed_in': (time_played.get('substitutedIn') or {}).get('minute'),
+                'subbed_out': (time_played.get('substitutedOut') or {}).get('minute'),
+                'minutes': time_played.get('playedMinutes') or 0,
+                'goals': goals.get('goalsScoredTotal') or 0,
+                'assists': goals.get('assists') or 0,
+                'own_goals': goals.get('ownGoalsScored') or 0,
+                'penalty_goals': goals.get('penaltyShooterGoalsScored') or 0,
+                'goals_conceded_on_pitch': goals.get('opponentGoalsOnThePitch') or 0,
+                'yellow': cards.get('yellowCardNet') or 0,
+                'second_yellow': int(bool(cards.get('yellowRedCard'))),
+                'red': int(bool(cards.get('redCard'))),
+                'points': clubs['club']['points'],
+                'is_national': game['isNationalGame'],
+            })
+        if not rows:
+            raise PlayerDoesntHaveInfo(url)
 
-        df = pd.DataFrame(rows, columns=headers)
+        df = pd.DataFrame(rows)
+        clubs = self._get_names('clubs', pd.concat([df['club'], df['opponent']]))
+        df['club'], df['opponent'] = df['club'].map(clubs), df['opponent'].map(clubs)
+        df['competition'] = df['competition'].map(self._get_names('competitions', df['competition']))
         return df
-    
+
+    def get_player_positions_played(self, player_name, player_id, include_national=False):
+        """Matches, goals and assists of a player in each position.
+
+        Args:
+            player_name (str): Name of the player. Not used anymore, kept for compatibility.
+            player_id (str): Id in the player URL. Example: '456617'
+            include_national (bool, optional): Include national team matches. Defaults to False.
+
+        Returns:
+            df: DataFrame with Position, Matches, Goals and Assists. Matches without a
+                position in Transfermarkt aren't included.
+        """
+        matches = self._get_player_matches(player_id, include_national)
+        matches = matches[matches['state'] == 'played'].dropna(subset=['position'])
+        df = matches.groupby('position').agg(
+            Matches=('match_id', 'size'), Goals=('goals', 'sum'), Assists=('assists', 'sum')
+        )
+        return df.sort_values('Matches', ascending=False).rename_axis('Position').reset_index()
+
     def get_last_page(self, url):
         data = requests.get(f'{url}/1', headers=request_headers)
         soup = BeautifulSoup(data.content, 'html.parser')
@@ -213,42 +289,50 @@ class Transfermarkt:
         df_conceded = df_conceded.drop_duplicates().reset_index(drop=True)
         return df_saved, df_conceded
     
-    def get_player_played_data(self, player_name, played_id):
-        player_name = self.parse_name(player_name)
-        url = f'https://www.transfermarkt.com.ar/{player_name}/leistungsdatendetails/spieler/{played_id}/saison//verein/0/liga/0/wettbewerb//pos/0/trainer_id/0/plus/1'
-        soup = self.transfermarkt_request_to_soup(url)
-        
-        table = soup.find_all('table')[1]
+    def get_player_played_data(self, player_name, played_id, by_match=False, include_national=False):
+        """Career stats of a player, by season, competition and club.
 
-        rows = []
-        for row in table.find_all('tr')[1:]:
-            cols = row.find_all('td')
-            row_data = []
-            for col in cols:
-                if col.find('a'):
-                    if 'zentriert' in col.get('class', []) and "hauptlink" not in col.get('class', []):
-                        row_data.append(col.get_text(strip=True))
-                    else:
-                        title = col.find('a').get('title')
-                        if title:
-                            row_data.append(title)
-                        else:
-                            row_data.append(col.get_text(strip=True))
-                else:
-                    row_data.append(col.get_text(strip=True))
-            rows.append(row_data)
+        Args:
+            player_name (str): Name of the player. Not used anymore, kept for compatibility.
+            played_id (str): Id in the player URL. Example: '456617'
+            by_match (bool, optional): If True, returns one row per match (rival, position,
+                minutes, cards...), including the ones the player missed. Defaults to False.
+            include_national (bool, optional): Include national team matches. Defaults to False.
 
-        rows[0][0], rows[0][1] = 'Total', ''
-        total = rows.pop(0)
-        rows.append(total)
-        try:
-            headers = ['Season', '','Competition', 'Club', 'Was in squad', 'Played', 'PPP','Goals', 'Assists', 'Own goals', 'Subbed In', 'Subbed out', 'Yellow Cards', 'Double yellow', 'Red Cards', 'Penalty Kicks', 'Minutes per goal', 'Minutes played']
-            df = pd.DataFrame(rows, columns=headers)
-        except ValueError:
-            headers = ['Season', '','Competition', 'Club', 'Was in squad', 'Played', 'PPP','Goals', 'Own goals', 'Subbed In', 'Subbed out', 'Yellow Cards', 'Double yellow', 'Red Cards', 'Goals Conceded', 'Clean Sheets','Minutes played']
-            df = pd.DataFrame(rows, columns=headers)    
-        return df
-    
+        Returns:
+            df: DataFrame with the stats. If by_match is False, the last row is the total.
+        """
+        matches = self._get_player_matches(played_id, include_national)
+        if by_match:
+            return matches
+
+        played = matches['state'] == 'played'
+        matches = matches.assign(
+            in_squad=matches['state'].isin(['played', 'in squad']),
+            played=played,
+            points=matches['points'].where(played),
+            subbed_in=matches['subbed_in'].notna(),
+            subbed_out=matches['subbed_out'].notna(),
+            clean_sheet=played & (matches['goals_conceded_on_pitch'] == 0),
+        )
+        aggregations = {
+            'Was in squad': ('in_squad', 'sum'), 'Played': ('played', 'sum'), 'PPP': ('points', 'mean'),
+            'Goals': ('goals', 'sum'), 'Assists': ('assists', 'sum'), 'Own goals': ('own_goals', 'sum'),
+            'Subbed In': ('subbed_in', 'sum'), 'Subbed out': ('subbed_out', 'sum'),
+            'Yellow Cards': ('yellow', 'sum'), 'Double yellow': ('second_yellow', 'sum'), 'Red Cards': ('red', 'sum'),
+            'Penalty Kicks': ('penalty_goals', 'sum'), 'Goals Conceded': ('goals_conceded_on_pitch', 'sum'),
+            'Clean Sheets': ('clean_sheet', 'sum'), 'Minutes played': ('minutes', 'sum'),
+        }
+        df = matches.groupby(['season', 'competition', 'club'], sort=False).agg(**aggregations).reset_index()
+        df = df.rename(columns={'season': 'Season', 'competition': 'Competition', 'club': 'Club'})
+        total = matches.assign(Season='Total').groupby('Season').agg(**aggregations).reset_index()
+        df = pd.concat([df, total.assign(Competition='', Club='')], ignore_index=True)
+        df['Minutes per goal'] = (df['Minutes played'] / df['Goals'].where(df['Goals'] > 0)).round()
+        df['PPP'] = df['PPP'].round(2)
+
+        is_goalkeeper = matches.loc[played, 'position'].eq('Goalkeeper').any()
+        return df.drop(columns=['Penalty Kicks', 'Minutes per goal', 'Assists'] if is_goalkeeper else ['Goals Conceded', 'Clean Sheets'])
+
     def get_player_market_value(self, player_id):
         response = requests.get(f'https://www.transfermarkt.com.ar/ceapi/marketValueDevelopment/graph/{player_id}', headers=request_headers)
         time.sleep(3)
