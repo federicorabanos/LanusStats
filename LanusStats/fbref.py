@@ -11,7 +11,6 @@ import json
 import re
 import atexit
 from concurrent.futures import ThreadPoolExecutor
-from pydoll.browser import Chrome
 from .functions import get_possible_leagues_for_page, possible_stats_exception
 from .exceptions import PlayerDoesntHaveInfo, MatchDoesntHaveInfo
 
@@ -19,8 +18,9 @@ if '_HTML_FETCH_EXECUTOR' not in globals():
     _HTML_FETCH_EXECUTOR = ThreadPoolExecutor(max_workers=2)
     atexit.register(_HTML_FETCH_EXECUTOR.shutdown, wait=False)
 
-_PAGE_READY_TIMEOUT = 12
+_PAGE_READY_TIMEOUT = 20
 _PAGE_READY_POLL_INTERVAL = 0.4
+_CACHE_SECONDS = 600
 
 # FBRef no usa el mismo nombre en la URL y en el id de la tabla para todas las stats
 _TABLE_ID_BY_STAT = {
@@ -30,10 +30,17 @@ _TABLE_ID_BY_STAT = {
     'playingtime': 'playing_time',
 }
 
+def _script_value(result):
+    """pydoll devuelve el resultado de un script envuelto en el dict de la respuesta de Chrome."""
+    if isinstance(result, dict):
+        return result.get('result', {}).get('result', {}).get('value')
+    return result
+
 class Fbref:
 
     ##############################################
     def __init__(self):
+        self._html_cache = {}
         self.possible_stats = [
             'stats',
             'keepers',
@@ -53,7 +60,6 @@ class Fbref:
     def _read_tables_by_id(self, path, id_pattern):
         """Return the tables whose HTML id matches id_pattern (FBRef changes their order)."""
         soup = BeautifulSoup(self.fbref_request(path), 'html.parser')
-        time.sleep(3)
         tables = soup.find_all('table', id=re.compile(id_pattern))
         if not tables:
             for comment in soup.find_all(string=lambda text: isinstance(text, Comment)):
@@ -89,8 +95,6 @@ class Fbref:
             path = f'https://fbref.com/en/comps/{leagues[league]["id"]}/{season}/{stat}/{season}/{leagues[league]["slug"]}-Stats'
         else:
             path = f'https://fbref.com/en/comps/{leagues[league]["id"]}/{stat}/{leagues[league]["slug"]}-Stats'
-        
-        time.sleep(2)
         
         html_content = self.fbref_request(path)
         soup = BeautifulSoup(html_content, 'html.parser')
@@ -311,21 +315,27 @@ class Fbref:
         else:
             full_url = url
 
+        # Equipos, rivales y jugadores de una stat salen de la misma página
+        cached_at, cached_html = self._html_cache.get(full_url, (None, None))
+        if cached_html and time.monotonic() - cached_at < _CACHE_SECONDS:
+            return cached_html
+
+        from pydoll.browser import Chrome  # pesado: se importa solo si se usa FBRef
+
         async def _wait_for_page(tab, timeout=_PAGE_READY_TIMEOUT):
             loop = asyncio.get_running_loop()
             deadline = loop.time() + timeout
-            while True:
-                ready_state = await tab.execute_script("return document.readyState")
-                if ready_state == "complete":
-                    body_length = await tab.execute_script(
-                        "return document.body ? document.body.innerHTML.length : 0;"
-                    )
-                    if isinstance(body_length, (int, float)) and body_length > 0:
-                        break
-                if loop.time() >= deadline:
+            while loop.time() < deadline:
+                # "Just a moment..." es la verificación de Cloudflare, que se resuelve sola
+                ready = _script_value(await tab.execute_script(
+                    "return document.readyState === 'complete'"
+                    " && !document.title.startsWith('Just a moment')"
+                    " && document.querySelector('table') !== null;"
+                ))
+                if ready:
                     break
                 await asyncio.sleep(_PAGE_READY_POLL_INTERVAL)
-        
+
         html = None
 
         async def _get_html():
@@ -336,22 +346,9 @@ class Fbref:
 
                 await _wait_for_page(tab)
 
-                result = await tab.execute_script(
+                html = _script_value(await tab.execute_script(
                     "return document.documentElement.outerHTML;"
-                )
-
-                if isinstance(result, dict):
-                    value = (
-                        result.get("result", {})
-                            .get("result", {})
-                            .get("value")
-                    )
-                    if isinstance(value, str):
-                        html = value
-                    else:
-                        html = json.dumps(result, ensure_ascii=False)
-                else:
-                    html = result
+                )) or ''
 
                 html = html.encode("utf-8", "replace").decode("utf-8", "replace")
 
@@ -375,10 +372,13 @@ class Fbref:
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return _execute_fetch()
+            result = _execute_fetch()
         else:
-            future = _HTML_FETCH_EXECUTOR.submit(_execute_fetch)
-            return future.result()
+            result = _HTML_FETCH_EXECUTOR.submit(_execute_fetch).result()
+        time.sleep(3)  # FBRef limita la cantidad de pedidos por minuto
+        if '<table' in result:
+            self._html_cache[full_url] = (time.monotonic(), result)
+        return result
          
     def get_player_season_stats(self, stat, league, season=None, save_csv=False, add_page_name=False):
         """Get players season stats for a particular stat.
@@ -410,7 +410,6 @@ class Fbref:
         else:
             path = f'/en/comps/{leagues[league]["id"]}/{stat}/{leagues[league]["slug"]}-Stats'
 
-        time.sleep(3)
         
         """Most of the code is from @BeGriffis (Twitter): 
         https://github.com/griffisben/griffis_soccer_analysis/blob/main/griffis_soccer_analysis/fbref_code.py
@@ -518,7 +517,6 @@ class Fbref:
     
     def get_all_dfs(self, path):
         data = pd.read_html(StringIO(self.fbref_request(path)))
-        time.sleep(3)
         return data
     
     def get_player_similarities(self, path):
