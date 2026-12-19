@@ -6,7 +6,9 @@ from datetime import datetime
 import time
 import numpy as np
 import asyncio
+from io import StringIO
 import json
+import re
 import atexit
 from concurrent.futures import ThreadPoolExecutor
 from pydoll.browser import Chrome
@@ -19,6 +21,14 @@ if '_HTML_FETCH_EXECUTOR' not in globals():
 
 _PAGE_READY_TIMEOUT = 12
 _PAGE_READY_POLL_INTERVAL = 0.4
+
+# FBRef no usa el mismo nombre en la URL y en el id de la tabla para todas las stats
+_TABLE_ID_BY_STAT = {
+    'stats': 'standard',
+    'keepers': 'keeper',
+    'keepersadv': 'keeper_adv',
+    'playingtime': 'playing_time',
+}
 
 class Fbref:
 
@@ -40,19 +50,17 @@ class Fbref:
 
     ##############################################
         
-    def match_info_exception(self, path):
-        data = self.get_all_dfs(path)
-        try:
-            data[17]
-        except IndexError:
-            raise MatchDoesntHaveInfo(path)
-    
-    def player_info_exception(self, path):
-        data = self.get_all_dfs(path)
-        first_df = data[0]
-        if first_df.columns[0] not in ['Statistic', 'Estadísticas'] and first_df.columns.dtype != 'O':
-            raise PlayerDoesntHaveInfo('path')
-    
+    def _read_tables_by_id(self, path, id_pattern):
+        """Return the tables whose HTML id matches id_pattern (FBRef changes their order)."""
+        soup = BeautifulSoup(self.fbref_request(path), 'html.parser')
+        time.sleep(3)
+        tables = soup.find_all('table', id=re.compile(id_pattern))
+        if not tables:
+            for comment in soup.find_all(string=lambda text: isinstance(text, Comment)):
+                if '<table' in comment:
+                    tables += BeautifulSoup(comment, 'html.parser').find_all('table', id=re.compile(id_pattern))
+        return [pd.read_html(StringIO(str(table)))[0] for table in tables]
+
     def get_teams_season_stats(self, stat, league, season=None, save_csv=False, stats_vs=False, change_columns_names=False, add_page_name=False):
         """Gets you a table of the stats for the teams in a certain league.
 
@@ -88,8 +96,7 @@ class Fbref:
         soup = BeautifulSoup(html_content, 'html.parser')
 
         df = pd.DataFrame()
-        normalized_stat = stat.rstrip('s') or stat
-        base_table_id = f"stats_squads_{normalized_stat}"
+        base_table_id = f"stats_squads_{_TABLE_ID_BY_STAT.get(stat, stat)}"
         preferred_ids = [
             f"{base_table_id}_{'against' if stats_vs else 'for'}",
             base_table_id,
@@ -219,6 +226,16 @@ class Fbref:
                 return extracted, comment_tables
         return soup, []
 
+    def _find_table_by_id(self, soup, table_id):
+        """Find a table by id, also looking inside HTML comments (FBRef hides some there)."""
+        table = soup.find('table', id=table_id)
+        if table:
+            return table
+        for comment in soup.find_all(string=lambda text: isinstance(text, Comment)):
+            if f'id="{table_id}"' in comment:
+                return BeautifulSoup(comment, 'html.parser').find('table', id=table_id)
+        return None
+
     def _build_dataframe_from_soup(self, soup, table_id=None):
         """Build a DataFrame from a soup, optionally targeting a specific table id."""
         target_table = None
@@ -309,7 +326,10 @@ class Fbref:
                     break
                 await asyncio.sleep(_PAGE_READY_POLL_INTERVAL)
         
+        html = None
+
         async def _get_html():
+            nonlocal html
             async with Chrome() as browser:
                 tab = await browser.start()
                 await tab.go_to(full_url)
@@ -338,7 +358,19 @@ class Fbref:
                 return html
 
         def _execute_fetch():
-            return asyncio.run(_get_html())
+            nonlocal html
+            # Segundo intento si la página no llegó a cargar ninguna tabla
+            for _ in range(2):
+                html = None
+                try:
+                    asyncio.run(_get_html())
+                except PermissionError:
+                    # Windows: Chrome todavía tiene tomado su perfil temporal al borrarlo
+                    if html is None:
+                        raise
+                if '<table' in html:
+                    break
+            return html
 
         try:
             asyncio.get_running_loop()
@@ -385,45 +417,24 @@ class Fbref:
         """
         response = self.fbref_request(path)
         soup = BeautifulSoup(response, "html.parser")
-        data = []
-        headings = []
-        
-        if league != 'Big 5 European Leagues':
-            comment = soup.find_all(text=lambda t: isinstance(t, Comment))
-            comment_number = 0
-            for i in range(len(comment)):
-                if comment[i].find('\n\n<div class="table_container"') != -1:
-                    comment_number = i
-            comment_table = comment[comment_number]
-            table = comment_table.find('table')
-            table_html = BeautifulSoup(comment_table[table:], 'html.parser')
-            table = self.get_table(table_html)
-            headtext = table_html.find_all("th", scope="col")
-        else:
-            table = self.get_table(soup)
-            headtext = soup.find_all("th", scope="col")
-        
-        for header in headtext:
-            heading = header.get_text()
-            headings.append(heading)
-        headings = headings[1:len(headings)]
-        data.append(headings)
-        table_body = table.find('tbody')
-        rows = table_body.find_all('tr')
+        table = self._find_table_by_id(soup, f'stats_{_TABLE_ID_BY_STAT.get(stat, stat)}')
+        if table is None:
+            raise ValueError(f"FBRef no devolvió la tabla de jugadores de '{stat}' en {path}")
 
-        for row in rows:
-            cols = self.parse_row(row)
-            data.append(cols)
-         
-        df_data = pd.DataFrame(data)
-        df_data = df_data.rename(columns=df_data.iloc[0])
-        df_data = df_data.reindex(df_data.index.drop(0))
+        # La primera columna (Rk) es un <th> en cada fila, por eso no está en parse_row
+        headings = [th.get_text() for th in table.find('thead').find_all('th', scope='col')][1:]
+        rows = [self.parse_row(row) for row in table.find('tbody').find_all('tr')]
+        rows = [row for row in rows if row]
+        df_data = pd.DataFrame(rows)
+        # Una columna vacía para todos es una stat que FBRef no publica: NaN, no 0
+        empty_columns = (df_data == '').all()
         df_data = df_data.replace('', 0)
+        df_data.loc[:, empty_columns] = np.nan
+        df_data.columns = headings
         if 'Matches' in df_data.columns:
             df_data = df_data.drop(columns=['Matches'])
         if league != 'Big 5 European Leagues':
             df_data.insert(4, 'Comp', [league]*len(df_data))
-        df_data = df_data.dropna().reset_index(drop=True)
         df_data = df_data.map(self._fix_encoding)
 
         if add_page_name:
@@ -499,13 +510,14 @@ class Fbref:
         Returns:
             player_df: DataFrame with the stats and values of the percentiles.
         """
-        self.player_info_exception(path)
-        player_df = pd.read_html(path)[0]
-        time.sleep(3)
+        tables = self._read_tables_by_id(path, r'^scout_summary')
+        if not tables:
+            raise PlayerDoesntHaveInfo(path)
+        player_df = tables[0]
         return player_df
     
     def get_all_dfs(self, path):
-        data = pd.read_html(path)
+        data = pd.read_html(StringIO(self.fbref_request(path)))
         time.sleep(3)
         return data
     
@@ -518,21 +530,25 @@ class Fbref:
         Returns:
             data: DataFrame with the names of the players similar.
         """
-        self.player_info_exception(path)
-        data = pd.read_html(path)[1]
-        time.sleep(3)
+        tables = self._read_tables_by_id(path, r'^similar_')
+        if not tables:
+            raise PlayerDoesntHaveInfo(path)
+        data = tables[0]
         return data
     
     def get_match_shots(self, path):
-        self.match_info_exception(path)
-        data = self.get_all_dfs(path)[17]
+        tables = self._read_tables_by_id(path, r'^shots_all$')
+        if not tables:
+            raise MatchDoesntHaveInfo(path)
+        data = tables[0]
         data.columns = data.columns.droplevel(0)
         return data
     
     def get_general_match_team_stats(self, path):
-        self.match_info_exception(path)
-        data = self.get_all_dfs(path)
-        local_df, visit_df = data[3], data[10]
+        tables = self._read_tables_by_id(path, r'^stats_[0-9a-f]{8}_summary$')
+        if len(tables) < 2:
+            raise MatchDoesntHaveInfo(path)
+        local_df, visit_df = tables[0], tables[1]
         return local_df, visit_df
 
     def get_tournament_table(self, path):
@@ -544,5 +560,8 @@ class Fbref:
         Returns:
             data: DataFrame with the table.
         """
-        data = self.get_all_dfs(path)[0]
+        tables = self._read_tables_by_id(path, r'^results.*_overall$')
+        if not tables:
+            raise ValueError(f'FBRef no devolvió una tabla de posiciones en {path}')
+        data = tables[0]
         return data
