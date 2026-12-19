@@ -1,5 +1,4 @@
 import asyncio
-import re
 import json
 import sys
 import time
@@ -95,10 +94,11 @@ class FotMob:
         ]
 
         self._browser = None
+        self._page = None
         self._warmed_up = False
         self.request_delay = request_delay
         self._FETCH_TIMEOUT = 30   # seconds per request
-        self._WARMUP_WAIT = 5      # seconds to resolve Turnstile on homepage
+        self._WARMUP_TIMEOUT = 25  # max seconds for Turnstile to resolve on homepage
         self._MAX_RETRIES = 3
 
         # Dedicated background event loop — makes FotMob work from scripts AND
@@ -123,16 +123,52 @@ class FotMob:
     # ─── Browser lifecycle ────────────────────────────────────────────────────
 
     async def _start_browser(self):
-        """
-        Inicia nodriver y hace el warm-up en la homepage de FotMob para que
-        Cloudflare Turnstile resuelva automáticamente antes de cualquier request.
-        """
+        """Inicia nodriver y hace el warm-up en la homepage de FotMob."""
         print("[FotMob] Iniciando browser (nodriver)...")
         self._browser = await uc.start()
-        await self._browser.get("https://www.fotmob.com")
-        await asyncio.sleep(self._WARMUP_WAIT)
-        self._warmed_up = True
+        try:
+            await self._warm_up()
+        except BaseException:
+            self._reset_browser()  # no dejar Chromes abiertos si la verificación falla
+            raise
         print("[FotMob] Browser listo.")
+
+    async def _warm_up(self):
+        """
+        Abre la homepage y espera a que el sitio complete el Turnstile silencioso.
+
+        Hasta que la propia página llama a /api/turnstile/verify (unos segundos
+        después de cargar), la API responde 403 {"code": "TURNSTILE_SILENT"}.
+        Hay que quedarse en la homepage: navegar antes a la API corta la verificación.
+        """
+        self._page = await asyncio.wait_for(
+            self._browser.get("https://www.fotmob.com"), timeout=self._FETCH_TIMEOUT
+        )
+        deadline = time.monotonic() + self._WARMUP_TIMEOUT
+        status, body = None, ''
+        while time.monotonic() < deadline:
+            await asyncio.sleep(2)
+            status, body = await self._page_fetch("https://www.fotmob.com/api/data/matchDetails?matchId=4193851")
+            if status == 200:
+                self._warmed_up = True
+                return
+        raise FotMobConnectionError(status, body[:200])
+
+    async def _page_fetch(self, url: str) -> tuple:
+        """Hace un fetch() desde la homepage, sin salir de ella. Devuelve (status, body)."""
+        script = (
+            f"fetch({json.dumps(url)})"
+            ".then(async r => JSON.stringify([r.status, await r.text()]))"
+            ".catch(e => JSON.stringify([0, String(e)]))"
+        )
+        result = await asyncio.wait_for(
+            self._page.evaluate(script, await_promise=True, return_by_value=True),
+            timeout=self._FETCH_TIMEOUT,
+        )
+        if not isinstance(result, str):
+            return 0, str(result)
+        status, body = json.loads(result)
+        return status, body
 
     async def _ensure_browser(self):
         """Garantiza que el browser esté corriendo y el warm-up esté hecho."""
@@ -145,7 +181,7 @@ class FotMob:
         Funciona desde cualquier contexto: script, Jupyter, función async, etc.
         """
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return future.result(timeout=self._FETCH_TIMEOUT + 15)
+        return future.result(timeout=self._MAX_RETRIES * (self._FETCH_TIMEOUT + self._WARMUP_TIMEOUT + 15))
 
     def close(self):
         """
@@ -170,10 +206,10 @@ class FotMob:
 
     async def _async_fetch(self, url: str) -> dict:
         """
-        Navega a `url` con nodriver y extrae el JSON de la respuesta.
+        Pide `url` con fetch() desde la homepage de FotMob ya verificada.
 
-        - Extrae el contenido del <pre> que devuelve el browser en endpoints JSON.
-        - Si no hay <pre>, asume Cloudflare challenge y reintenta con espera incremental.
+        - Si la API responde 403 (Turnstile vencido), rehace el warm-up y reintenta.
+        - Los endpoints de ligas y jugadores responden 401: FotMob les exige una firma propia.
         - Si el browser se cae, lo detecta y reinicia antes de reintentar.
         - Timeout por request: self._FETCH_TIMEOUT segundos.
 
@@ -188,50 +224,37 @@ class FotMob:
             FotMobParseError: Si la respuesta no es JSON válido.
             FotMobTimeoutError: Si se supera el timeout.
         """
-        await self._ensure_browser()
-
         for attempt in range(1, self._MAX_RETRIES + 1):
             try:
-                page = await asyncio.wait_for(
-                    self._browser.get(url),
-                    timeout=self._FETCH_TIMEOUT,
-                )
-                await asyncio.sleep(2)  # espera mínima para que cargue el contenido
-                content = await page.get_content()
+                await self._ensure_browser()
+                status, body = await self._page_fetch(url)
 
-                match = re.search(r'<pre[^>]*>(.*?)</pre>', content, re.DOTALL)
-                if not match:
-                    # Sin <pre> → probable Cloudflare challenge
-                    if attempt < self._MAX_RETRIES:
-                        wait_s = self._WARMUP_WAIT * attempt
-                        print(
-                            f"[FotMob] Challenge detectado, esperando {wait_s}s "
-                            f"(intento {attempt}/{self._MAX_RETRIES})..."
-                        )
-                        await asyncio.sleep(wait_s)
-                        continue
-                    raise FotMobConnectionError("unknown", content[:200])
+                if status == 200:
+                    try:
+                        return json.loads(body)
+                    except json.JSONDecodeError:
+                        raise FotMobParseError(body[:500])
 
-                raw = match.group(1).strip()
-                try:
-                    return json.loads(raw)
-                except json.JSONDecodeError:
-                    raise FotMobParseError(raw[:500])
+                if status in (0, 403, 429) and attempt < self._MAX_RETRIES:
+                    print(f"[FotMob] Status {status}, rehaciendo verificación (intento {attempt}/{self._MAX_RETRIES})...")
+                    await self._warm_up()
+                    continue
+                raise FotMobConnectionError(status, body[:200])
 
             except asyncio.TimeoutError:
                 if attempt < self._MAX_RETRIES:
                     print(f"[FotMob] Timeout, reiniciando browser (intento {attempt}/{self._MAX_RETRIES})...")
-                    await self._restart_browser()
+                    self._reset_browser()
                     continue
                 raise FotMobTimeoutError(url)
 
-            except (FotMobConnectionError, FotMobParseError, FotMobTimeoutError):
+            except (FotMobConnectionError, FotMobParseError):
                 raise
 
             except Exception as e:
                 if attempt < self._MAX_RETRIES:
                     print(f"[FotMob] Error de browser ({type(e).__name__}: {e}), reiniciando (intento {attempt}/{self._MAX_RETRIES})...")
-                    await self._restart_browser()
+                    self._reset_browser()
                     continue
                 raise
 
@@ -243,11 +266,6 @@ class FotMob:
             pass
         self._browser = None
         self._warmed_up = False
-
-    async def _restart_browser(self):
-        """Resetea el estado del browser y lo reinicia con warm-up."""
-        self._reset_browser()
-        await self._start_browser()
 
     def _fetch(self, url: str) -> dict:
         """
@@ -280,13 +298,13 @@ class FotMob:
 
     # ─── Public methods (interfaz sin cambios) ────────────────────────────────
 
-    def get_season_tables(self, league, season, table=['all', 'home', 'away', 'form', 'xg']):
+    def get_season_tables(self, league, season, table='all'):
         """Get standing tables from a list of possible ones from a certain season in a league.
 
         Args:
             league (str): Possible leagues in get_available_leagues("Fotmob")
             season (str): Possible season in get_available_season_for_leagues("Fotmob", league)
-            table (list, optional): Type of table shown in FotMob UI. Defaults to ['all', 'home', 'away', 'form', 'xg'].
+            table (str, optional): Type of table shown in FotMob UI: 'all', 'home', 'away', 'form' or 'xg'. Defaults to 'all'.
 
         Returns:
             table_df: DataFrame with the table/s.
@@ -340,7 +358,7 @@ class FotMob:
         """
         print(f'Possible values for stat parameter: {self.player_possible_stats}')
         if stat not in self.player_possible_stats:
-            raise InvalidStat(stat, self.player_possible_stats)
+            raise InvalidStat('stat', stat, self.player_possible_stats)
         leagues = get_possible_leagues_for_page(league, season, 'Fotmob')
         league_id = leagues[league]['id']
         season_id = leagues[league]['seasons'][season]
@@ -367,7 +385,7 @@ class FotMob:
         """
         print(f'Possible values for stat parameter: {self.team_possible_stats}')
         if stat not in self.team_possible_stats:
-            raise InvalidStat(stat, self.team_possible_stats)
+            raise InvalidStat('stat', stat, self.team_possible_stats)
         leagues = get_possible_leagues_for_page(league, season, 'Fotmob')
         league_id = leagues[league]['id']
         season_id = leagues[league]['seasons'][season]
@@ -544,6 +562,6 @@ class FotMob:
         Returns:
             dict: JSON with the data available of a player.
         """
-        path = f'/data/playerData?id={player_id}'
+        path = f'playerData?id={player_id}'
         response = self.fotmob_request(path)
         return response.json()
