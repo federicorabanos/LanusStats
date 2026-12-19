@@ -114,14 +114,17 @@ Obtiene estadísticas de partidos jugados por temporada y competición.
 ```python
 df = transfermarkt.get_player_played_data(
     player_name="Emiliano Martinez",
-    player_id="111873"
+    played_id="111873",
+    by_match=False
 )
 ```
 
 | Parámetro | Tipo | Descripción |
 |-----------|------|-------------|
 | `player_name` | `str` | Nombre del jugador |
-| `player_id` | `str` | ID del jugador (de la URL) |
+| `played_id` | `str` | ID del jugador (de la URL) |
+| `by_match` | `bool` | Si es `True`, devuelve una fila por partido (rival, posición, minutos, goles, tarjetas). Default: `False` |
+| `include_national` | `bool` | Incluye los partidos de selección. Default: `False` |
 
 **Retorna:** `pd.DataFrame`
 

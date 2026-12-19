@@ -1,5 +1,34 @@
 # Changelog
 
+## [2.2.0] - 2026-12-19
+
+### Added
+- **Transfermarkt `get_player_played_data`**: `by_match=True` devuelve una fila por partido (rival, posición, minutos, goles, tarjetas). `include_national=True` suma los partidos de selección, también en `get_player_positions_played`.
+- **FotMob**: los métodos de jugador aceptan la temporada y la competición por nombre (`"2025/2026"`, `"Premier League"`), además de por posición.
+- **FotMob y SofaScore**: las temporadas que no están cargadas en la librería se buscan solas.
+- Temporada 2026/27 en FotMob, SofaScore y FBRef.
+- Errores nuevos: `FotMobSeasonNotAvailable`, `FbrefConnectionError`, `TransfermarktConnectionError` y `DataFactoryConnectionError`.
+
+### Changed
+- **FotMob**: ya no abre un browser, lee las páginas públicas (1-2 s por pedido). `nodriver` deja de ser dependencia.
+- ⚠️ **FotMob `get_players_stats_season` y `get_teams_stats_season`**: cambian las columnas. Ahora son `id`, `name`, `teamId`, `teamName`, `rank`, `stat`, `value`, `substat_value`, `matches`, `minutes` y `country`.
+- ⚠️ **FBRef**: en stats de jugadores, una columna que FBRef no publica sale como `NaN`. Antes salía en 0, como si fuera un dato real.
+- ⚠️ **Transfermarkt `get_player_played_data`**: ya no trae la columna vacía que seguía a `Season`.
+- **FBRef**: cada página tarda unos 12 s en vez de 22, y las repetidas salen de caché por 10 minutos.
+
+### Fixed
+- **FotMob**: vuelven a andar los métodos de partidos, ligas y jugadores. Se corrigen los IDs de Liga Profesional, Copa de la Liga y Colombia en varias temporadas, y la tabla de la Euro 2021 (FotMob la llama 2020).
+- **SofaScore**: Bolivia `2026` devolvía los datos de 2025.
+- **Transfermarkt**: `get_player_played_data`, `get_player_positions_played` y `get_player_market_value`.
+- **365Scores**: `get_league_top_players_stats`, `get_general_match_stats` y los heatmaps de visitantes.
+- **FBRef**: stats de equipos que salían vacías, Big 5, tabla de posiciones y stats de partido.
+- Faltaba `lxml` como dependencia: en una instalación nueva fallaban métodos de FBRef.
+- **DataFactory**: si el servidor no responde, avisa a los 20 s en vez de quedarse esperando.
+
+### Removed
+- ⚠️ **FotMob**: `fotmob_request`.
+- ⚠️ **FBRef**: `match_info_exception` y `player_info_exception`.
+
 ## [2.1.13] - 2026-10-03
 
 ### Changed

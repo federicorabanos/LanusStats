@@ -47,6 +47,32 @@ class FotMobTimeoutError(Exception):
     def __init__(self, url):
         super().__init__(f"Timeout al hacer request a: {url}")
 
+class TransfermarktConnectionError(Exception):
+    """Raised when Transfermarkt blocks the request or doesn't respond."""
+    def __init__(self, url, detail):
+        super().__init__(
+            f"Transfermarkt no respondió a {url} ({detail}). "
+            "Puede ser un bloqueo por IP (nube/datacenter): probar más tarde o desde otra red."
+        )
+
+class FbrefConnectionError(Exception):
+    """Raised when Cloudflare doesn't let the browser through to FBRef."""
+    def __init__(self, url):
+        super().__init__(f"Cloudflare bloqueó el acceso a {url}. Probar más tarde o desde otra red.")
+
+class DataFactoryConnectionError(Exception):
+    """Raised when the DataFactory server doesn't respond."""
+    def __init__(self, detail):
+        super().__init__(f"El servidor de DataFactory no respondió: {detail}")
+
+class FotMobSeasonNotAvailable(Exception):
+    """Raised when FotMob doesn't publish a player's stats for that season."""
+    def __init__(self, season, competition):
+        super().__init__(
+            f"FotMob solo publica las stats de la última temporada del jugador, no las de {competition} {season}. "
+            "El mapa de tiros sí está disponible con get_player_shotmap()."
+        )
+
 class SofaScoreConnectionError(Exception):
     """Raised when SofaScore blocks the request (bot-detection challenge)."""
     def __init__(self, error_payload):

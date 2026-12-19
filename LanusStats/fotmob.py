@@ -1,16 +1,14 @@
-import asyncio
-import re
 import json
-import sys
+import re
 import time
-import threading
+from urllib.parse import quote
 import numpy as np
 import pandas as pd
-import nodriver as uc
-from .functions import get_possible_leagues_for_page, get_random_rate_sleep
+from curl_cffi import requests as cffi_requests
+from .functions import get_possible_leagues_for_page
 from .exceptions import (
-    InvalidStat, MatchDoesntHaveInfo,
-    FotMobConnectionError, FotMobParseError, FotMobTimeoutError,
+    InvalidStat, InvalidSeasonException, MatchDoesntHaveInfo, PlayerDoesntHaveInfo,
+    FotMobConnectionError, FotMobParseError, FotMobTimeoutError, FotMobSeasonNotAvailable,
 )
 
 
@@ -27,6 +25,13 @@ class _FotMobResponse:
 
 
 class FotMob:
+    """
+    Datos de FotMob, sin browser.
+
+    La API interna (/api/data/...) exige Turnstile y una firma propia del sitio, así que
+    no se usa. Los mismos datos vienen embebidos en el HTML de las páginas públicas
+    (<script id="__NEXT_DATA__">), y las stats de temporada en data.fotmob.com.
+    """
 
     def __init__(self, request_delay: float = 1.0):
         self.player_possible_stats = [
@@ -94,215 +99,138 @@ class FotMob:
             'total_red_card_team',
         ]
 
-        self._browser = None
-        self._warmed_up = False
         self.request_delay = request_delay
         self._FETCH_TIMEOUT = 30   # seconds per request
-        self._WARMUP_WAIT = 5      # seconds to resolve Turnstile on homepage
-        self._MAX_RETRIES = 3
+        self._session = None
 
-        # Dedicated background event loop — makes FotMob work from scripts AND
-        # Jupyter notebooks (which already have a running event loop that would
-        # reject run_until_complete). All browser/async operations run on this
-        # thread; _submit() dispatches coroutines to it safely from any context.
-        #
-        # On Windows, SelectorEventLoop (the default from new_event_loop()) does
-        # not support subprocesses — nodriver needs to launch Chrome as a subprocess,
-        # so we must use ProactorEventLoop on Windows.
-        if sys.platform == 'win32':
-            self._loop = asyncio.ProactorEventLoop()
-        else:
-            self._loop = asyncio.new_event_loop()
-        self._loop_thread = threading.Thread(
-            target=self._loop.run_forever,
-            daemon=True,
-            name="FotMob-event-loop",
-        )
-        self._loop_thread.start()
+    def __enter__(self):
+        return self
 
-    # ─── Browser lifecycle ────────────────────────────────────────────────────
-
-    async def _start_browser(self):
-        """
-        Inicia nodriver y hace el warm-up en la homepage de FotMob para que
-        Cloudflare Turnstile resuelva automáticamente antes de cualquier request.
-        """
-        print("[FotMob] Iniciando browser (nodriver)...")
-        self._browser = await uc.start()
-        await self._browser.get("https://www.fotmob.com")
-        await asyncio.sleep(self._WARMUP_WAIT)
-        self._warmed_up = True
-        print("[FotMob] Browser listo.")
-
-    async def _ensure_browser(self):
-        """Garantiza que el browser esté corriendo y el warm-up esté hecho."""
-        if self._browser is None or not self._warmed_up:
-            await self._start_browser()
-
-    def _submit(self, coro):
-        """
-        Envía una corrutina al background loop y bloquea hasta obtener el resultado.
-        Funciona desde cualquier contexto: script, Jupyter, función async, etc.
-        """
-        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return future.result(timeout=self._FETCH_TIMEOUT + 15)
+    def __exit__(self, *_):
+        self.close()
 
     def close(self):
-        """
-        Cierra el browser de nodriver y libera recursos.
+        """Cierra la sesión HTTP."""
+        if self._session is not None:
+            self._session.close()
+            self._session = None
 
-        Uso:
-            fotmob = FotMob()
-            # ... uso normal ...
-            fotmob.close()
-        """
-        if self._browser is not None:
-            try:
-                self._browser.stop()
-            except Exception:
-                pass
-            self._browser = None
-            self._warmed_up = False
-        if self._loop is not None and self._loop.is_running():
-            self._loop.call_soon_threadsafe(self._loop.stop)
+    # ─── Requests ─────────────────────────────────────────────────────────────
 
-    # ─── Core fetch ───────────────────────────────────────────────────────────
-
-    async def _async_fetch(self, url: str) -> dict:
-        """
-        Navega a `url` con nodriver y extrae el JSON de la respuesta.
-
-        - Extrae el contenido del <pre> que devuelve el browser en endpoints JSON.
-        - Si no hay <pre>, asume Cloudflare challenge y reintenta con espera incremental.
-        - Si el browser se cae, lo detecta y reinicia antes de reintentar.
-        - Timeout por request: self._FETCH_TIMEOUT segundos.
-
-        Args:
-            url (str): URL completa a fetchear.
-
-        Returns:
-            dict: JSON parseado de la respuesta.
-
-        Raises:
-            FotMobConnectionError: Si Cloudflare sigue bloqueando tras los reintentos.
-            FotMobParseError: Si la respuesta no es JSON válido.
-            FotMobTimeoutError: Si se supera el timeout.
-        """
-        await self._ensure_browser()
-
-        for attempt in range(1, self._MAX_RETRIES + 1):
-            try:
-                page = await asyncio.wait_for(
-                    self._browser.get(url),
-                    timeout=self._FETCH_TIMEOUT,
-                )
-                await asyncio.sleep(2)  # espera mínima para que cargue el contenido
-                content = await page.get_content()
-
-                match = re.search(r'<pre[^>]*>(.*?)</pre>', content, re.DOTALL)
-                if not match:
-                    # Sin <pre> → probable Cloudflare challenge
-                    if attempt < self._MAX_RETRIES:
-                        wait_s = self._WARMUP_WAIT * attempt
-                        print(
-                            f"[FotMob] Challenge detectado, esperando {wait_s}s "
-                            f"(intento {attempt}/{self._MAX_RETRIES})..."
-                        )
-                        await asyncio.sleep(wait_s)
-                        continue
-                    raise FotMobConnectionError("unknown", content[:200])
-
-                raw = match.group(1).strip()
-                try:
-                    return json.loads(raw)
-                except json.JSONDecodeError:
-                    raise FotMobParseError(raw[:500])
-
-            except asyncio.TimeoutError:
-                if attempt < self._MAX_RETRIES:
-                    print(f"[FotMob] Timeout, reiniciando browser (intento {attempt}/{self._MAX_RETRIES})...")
-                    await self._restart_browser()
-                    continue
-                raise FotMobTimeoutError(url)
-
-            except (FotMobConnectionError, FotMobParseError, FotMobTimeoutError):
-                raise
-
-            except Exception as e:
-                if attempt < self._MAX_RETRIES:
-                    print(f"[FotMob] Error de browser ({type(e).__name__}: {e}), reiniciando (intento {attempt}/{self._MAX_RETRIES})...")
-                    await self._restart_browser()
-                    continue
-                raise
-
-    def _reset_browser(self):
-        """Marca el browser como inválido para forzar un reinicio en el próximo fetch."""
+    def _get(self, url):
+        """GET con sesión persistente. Devuelve la respuesta, también si es un 404."""
+        if self._session is None:
+            self._session = cffi_requests.Session(impersonate='safari184')
         try:
-            self._browser.stop()
-        except Exception:
-            pass
-        self._browser = None
-        self._warmed_up = False
-
-    async def _restart_browser(self):
-        """Resetea el estado del browser y lo reinicia con warm-up."""
-        self._reset_browser()
-        await self._start_browser()
-
-    def _fetch(self, url: str) -> dict:
-        """
-        Wrapper sincrónico sobre _async_fetch. Despacha la corrutina al
-        background loop dedicado, bloqueando hasta obtener el resultado.
-        Funciona desde scripts .py, Jupyter notebooks, y funciones async.
-
-        Args:
-            url (str): URL completa a fetchear.
-
-        Returns:
-            dict: JSON parseado de la respuesta.
-        """
-        return self._submit(self._async_fetch(url))
-
-    def fotmob_request(self, path: str) -> _FotMobResponse:
-        """
-        Hace una request a la API de FotMob usando nodriver con bypass de Cloudflare.
-
-        Args:
-            path (str): Path de la API (sin la base URL). Ej: 'matchDetails?matchId=123'
-
-        Returns:
-            _FotMobResponse: Objeto con método .json() que retorna el dict de la respuesta.
-        """
-        url = f'https://www.fotmob.com/api/data/{path}'
-        data = self._fetch(url)
+            response = self._session.get(url, timeout=self._FETCH_TIMEOUT)
+        except cffi_requests.exceptions.Timeout:
+            raise FotMobTimeoutError(url)
+        except cffi_requests.exceptions.RequestException as e:
+            raise FotMobConnectionError('sin respuesta', str(e))
         time.sleep(self.request_delay)
-        return _FotMobResponse(data)
+        if response.status_code not in (200, 404):
+            raise FotMobConnectionError(response.status_code, response.text[:200])
+        return response
 
-    # ─── Public methods (interfaz sin cambios) ────────────────────────────────
+    def _get_page_props(self, path):
+        """Datos embebidos en una página de FotMob. None si la página no existe."""
+        response = self._get(f'https://www.fotmob.com{path}')
+        if response.status_code == 404:
+            return None
+        match = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', response.text, re.DOTALL)
+        if not match:
+            raise FotMobParseError(response.text[:500])
+        return json.loads(match.group(1))['props']['pageProps']
 
-    def get_season_tables(self, league, season, table=['all', 'home', 'away', 'form', 'xg']):
+    # ─── Ligas y temporadas ───────────────────────────────────────────────────
+
+    @staticmethod
+    def _normalize_season(season):
+        """Lleva '25/26' a '2025/2026' y '2025-Clausura' a '2025 - Clausura', como las nombra FotMob."""
+        short = re.fullmatch(r'(\d{2})/(\d{2})', season)
+        if short:
+            return f'20{short.group(1)}/20{short.group(2)}'
+        return re.sub(r'^(\d{4})\s*-\s*(\D.*)$', r'\1 - \2', season)
+
+    def _get_league_page(self, league_id, season):
+        """Página de una liga en una temporada. Si la temporada no existe, levanta InvalidSeasonException."""
+        name = self._normalize_season(season)
+        props = self._get_page_props(f'/leagues/{league_id}/table/x?season={quote(name, safe="")}')
+        if props is None:
+            raise FotMobConnectionError(404, f'liga {league_id}')
+        available = props.get('allAvailableSeasons') or []
+        if (league_id, name) == (50, '2021'):
+            # La Euro que se jugó en 2021 figura como 2020 en FotMob
+            name = '2020'
+            props = self._get_page_props(f'/leagues/{league_id}/table/x?season={name}')
+        if name not in available:
+            # Un año solo ('2025') en una liga de torneos cortos es el último de ese año
+            name = next((s for s in available if s.startswith(f'{name} - ')), None)
+            if name is None:
+                raise InvalidSeasonException(season, available)
+            print(f'[FotMob] La temporada {season} está dividida en torneos, se usa "{name}".')
+            props = self._get_page_props(f'/leagues/{league_id}/table/x?season={quote(name, safe="")}')
+        # FotMob devuelve la temporada actual, sin avisar, si no reconoce la pedida
+        if props['details']['selectedSeason'] != name:
+            raise InvalidSeasonException(season, available)
+        return props
+
+    def _get_stats_season(self, league, season, stat):
+        """Stats de todos los jugadores o equipos de una liga en una temporada."""
+        config = get_possible_leagues_for_page(league, None, 'Fotmob')[league]
+        name = self._normalize_season(season)
+        year, _, stage = name.partition(' - ')
+        season_id = (config['seasons'] or {}).get(season)
+        if season_id is None:
+            # Temporada no cargada en functions.py: se busca el id en FotMob
+            links = ((self._get_league_page(config['id'], season).get('stats') or {}).get('seasonStatLinks')) or []
+            link = next((
+                item for item in links
+                if item['Name'] == year and (not stage or f'/{stage}/' in item['RelativePath'])
+            ), None)
+            if link is None:
+                raise InvalidSeasonException(season, sorted({item['Name'] for item in links}, reverse=True))
+            season_id = f"{link['TournamentId']}-{stage}" if stage else link['TournamentId']
+
+        season_path = str(season_id).replace('-', '/')
+        response = self._get(f'https://data.fotmob.com/stats/{config["id"]}/season/{season_path}/{stat}.json')
+        if response.status_code == 404:
+            raise InvalidSeasonException(season, f'con la stat {stat} publicada')
+        rows = response.json()['TopLists'][0]['StatList']
+        return pd.DataFrame([{
+            'id': row['ParticiantId'] or row['TeamId'],
+            'name': row['ParticipantName'],
+            'teamId': row['TeamId'],
+            'teamName': row.get('TeamName') or row['ParticipantName'],
+            'rank': row['Rank'],
+            'stat': stat,
+            'value': row['StatValue'],
+            'substat_value': row['SubStatValue'],
+            'matches': row['MatchesPlayed'],
+            'minutes': row['MinutesPlayed'],
+            'country': row.get('ParticipantCountryCode'),
+        } for row in rows])
+
+    def get_season_tables(self, league, season, table='all'):
         """Get standing tables from a list of possible ones from a certain season in a league.
 
         Args:
             league (str): Possible leagues in get_available_leagues("Fotmob")
             season (str): Possible season in get_available_season_for_leagues("Fotmob", league)
-            table (list, optional): Type of table shown in FotMob UI. Defaults to ['all', 'home', 'away', 'form', 'xg'].
+            table (str, optional): Type of table shown in FotMob UI: 'all', 'home', 'away', 'form' or 'xg'. Defaults to 'all'.
 
         Returns:
             table_df: DataFrame with the table/s.
         """
-        leagues = get_possible_leagues_for_page(league, season, 'Fotmob')
-        league_id = leagues[league]['id']
-        season_string = season.replace('/', '%2F')
-        path = f'leagues?id={league_id}&ccode3=ARG&season={season_string}'
-        response = self.fotmob_request(path)
-        try:
-            tables = response.json()['table'][0]['data']['table']
-            table = tables[table]
-            table_df = pd.DataFrame(table)
-        except KeyError:
-            tables = response.json()['table'][0]['data']['tables']
-            table_df = tables
+        league_id = get_possible_leagues_for_page(league, None, 'Fotmob')[league]['id']
+        data = self._get_league_page(league_id, season)['table'][0]['data']
+        if 'table' in data:
+            tables = data['table']
+            if table not in tables:
+                raise InvalidStat('table', table, list(tables))
+            table_df = pd.DataFrame(tables[table])
+        else:
+            table_df = data['tables']
             print(
                 'This response has a list of two values, because the tables are split. '
                 'If you save the list in a variable and then do variable[0]["table"] you will have all of the tables\n'
@@ -320,9 +248,10 @@ class FotMob:
         Returns:
             _FotMobResponse: Object with .json() returning the full match details dict.
         """
-        path = f'matchDetails?matchId={match_id}'
-        response = self.fotmob_request(path)
-        return response
+        data = self._get_page_props(f'/match/{match_id}')
+        if data is None:
+            raise MatchDoesntHaveInfo(match_id)
+        return _FotMobResponse(data)
 
     def get_players_stats_season(self, league, season, stat):
         """Get players stats for a certain season and league. Possible stats are player_possible_stats.
@@ -338,18 +267,9 @@ class FotMob:
         Returns:
             df: DataFrame with the values and player names for that stat.
         """
-        print(f'Possible values for stat parameter: {self.player_possible_stats}')
         if stat not in self.player_possible_stats:
-            raise InvalidStat(stat, self.player_possible_stats)
-        leagues = get_possible_leagues_for_page(league, season, 'Fotmob')
-        league_id = leagues[league]['id']
-        season_id = leagues[league]['seasons'][season]
-        path = f'leagueseasondeepstats?id={league_id}&season={season_id}&type=players&stat={stat}'
-        response = self.fotmob_request(path)
-        stats_data = response.json()['statsData']
-        df = pd.DataFrame(stats_data)
-        df = pd.concat([df, df.statValue.apply(pd.Series)], axis=1)
-        return df
+            raise InvalidStat('stat', stat, self.player_possible_stats)
+        return self._get_stats_season(league, season, stat)
 
     def get_teams_stats_season(self, league, season, stat):
         """Get teams stats for a certain season and league. Possible stats are team_possible_stats.
@@ -365,18 +285,9 @@ class FotMob:
         Returns:
             df: DataFrame with stat values for teams in a league and season.
         """
-        print(f'Possible values for stat parameter: {self.team_possible_stats}')
         if stat not in self.team_possible_stats:
-            raise InvalidStat(stat, self.team_possible_stats)
-        leagues = get_possible_leagues_for_page(league, season, 'Fotmob')
-        league_id = leagues[league]['id']
-        season_id = leagues[league]['seasons'][season]
-        path = f'leagueseasondeepstats?id={league_id}&season={season_id}&type=teams&stat={stat}'
-        response = self.fotmob_request(path)
-        stats_data = response.json()['statsData']
-        df = pd.DataFrame(stats_data)
-        df = pd.concat([df, df.statValue.apply(pd.Series)], axis=1)
-        return df
+            raise InvalidStat('stat', stat, self.team_possible_stats)
+        return self._get_stats_season(league, season, stat)
 
     def get_match_shotmap(self, match_id):
         """Scrape a match shotmap, if it has one.
@@ -411,6 +322,8 @@ class FotMob:
             shotmap['teamName'] = np.where(shotmap['teamId'] == id_team1, team1, team2)
             shotmap['vs teamName'] = np.where(shotmap['teamId'] == id_team1, team2, team1)
 
+        # FotMob no informa el arquero en todos los partidos
+        shotmap['keeperName'] = None
         players = (data.get('content', {}) or {}).get('playerStats') or {}
         if players and 'keeperId' in shotmap.columns:
             keeper_id_to_name = {
@@ -474,64 +387,7 @@ class FotMob:
         ).drop(columns=['stats']).dropna(subset=['home', 'away'])
         return total_df
 
-    def get_player_season_stats(self, season_index, competition_index, player_id):
-        """Scrape a player stats from a certain league and season, if they have one.
-
-        Args:
-            season_index (str): Position of the season in the dropdown on FotMob UI.
-            competition_index (str): Position of the competition in a season in the dropdown on FotMob UI.
-            player_id (str): FotMob Id of a player. Could be found in the URL of a specific player.
-                             Example: https://www.fotmob.com/es/players/727095/ignacio-ramirez
-                             727095 is the player_id.
-
-        Returns:
-            dict: JSON with the data for all the stats shown in the FotMob UI.
-        """
-        path = f'playerStats?playerId={player_id}&seasonId={season_index}-{competition_index}&isFirstSeason=false'
-        response = self.fotmob_request(path)
-        return response.json()
-
-    def get_player_shotmap(self, season_index, competition_index, player_id):
-        """Scrape a player shotmap from a certain league and season, if they have one.
-
-        Args:
-            season_index (str): Position of the season in the dropdown on FotMob UI.
-            competition_index (str): Position of the competition in a season in the dropdown on FotMob UI.
-            player_id (str): FotMob Id of a player. Could be found in the URL of a specific player.
-                             Example: https://www.fotmob.com/es/players/727095/ignacio-ramirez
-                             727095 is the player_id.
-
-        Returns:
-            shotmap: DataFrame with the data for all the shots shown in the FotMob UI.
-        """
-        response = self.get_player_season_stats(season_index, competition_index, player_id)
-        try:
-            shotmap = pd.DataFrame(response['shotmap'])
-        except TypeError:
-            raise MatchDoesntHaveInfo(player_id)
-        return shotmap
-
-    def get_player_percentiles(self, season_index, competition_index, player_id):
-        """Scrape a player percentiles from a certain league and season, if they have one.
-
-        Args:
-            season_index (str): Position of the season in the dropdown on FotMob UI.
-            competition_index (str): Position of the competition in a season in the dropdown on FotMob UI.
-            player_id (str): FotMob Id of a player. Could be found in the URL of a specific player.
-                             Example: https://www.fotmob.com/es/players/727095/ignacio-ramirez
-                             727095 is the player_id.
-
-        Returns:
-            df_percentiles: DataFrame with the data for all the percentiles shown in the FotMob UI.
-        """
-        response = self.get_player_season_stats(season_index, competition_index, player_id)
-        try:
-            stats = pd.DataFrame(response['statsSection']['items'])
-            df_exploded = stats.explode('items')
-            df_percentiles = pd.json_normalize(df_exploded["items"])
-        except TypeError:
-            raise MatchDoesntHaveInfo(player_id)
-        return df_percentiles
+    # ─── Jugadores ────────────────────────────────────────────────────────────
 
     def get_player_data(self, player_id):
         """Scrape a player data.
@@ -544,6 +400,125 @@ class FotMob:
         Returns:
             dict: JSON with the data available of a player.
         """
-        path = f'/data/playerData?id={player_id}'
-        response = self.fotmob_request(path)
-        return response.json()
+        props = self._get_page_props(f'/players/{player_id}')
+        if not props or not props.get('data'):
+            raise PlayerDoesntHaveInfo(player_id)
+        return props['data']
+
+    def _find_player_season(self, data, season, competition):
+        """Busca temporada y competición por posición en el dropdown ('0', '0') o por nombre."""
+        seasons = data.get('statSeasons') or []
+        if not seasons:
+            raise PlayerDoesntHaveInfo(data.get('id'))
+
+        def pick(options, key, wanted):
+            wanted = str(wanted)
+            if wanted.isdigit() and len(wanted) < 4:
+                return options[int(wanted)] if int(wanted) < len(options) else None
+            return next((o for o in options if o[key].lower() == wanted.lower()), None)
+
+        found = pick(seasons, 'seasonName', self._normalize_season(str(season)))
+        if found is None:
+            raise InvalidSeasonException(season, [s['seasonName'] for s in seasons])
+        tournament = pick(found['tournaments'], 'name', competition)
+        if tournament is None:
+            raise InvalidStat('competition_index', competition, [t['name'] for t in found['tournaments']])
+        is_latest = tournament['entryId'] == seasons[0]['tournaments'][0]['entryId']
+        return found['seasonName'], tournament, is_latest
+
+    def get_player_season_stats(self, season_index, competition_index, player_id):
+        """Scrape a player stats from his latest season and main competition, if they have one.
+
+        FotMob only publishes the stats of the latest one ("0", "0"). For older seasons,
+        get_player_shotmap() is available.
+
+        Args:
+            season_index (str): Position of the season in the dropdown on FotMob UI, or its name ("2026/2027").
+            competition_index (str): Position of the competition in that season, or its name ("Premier League").
+            player_id (str): FotMob Id of a player. Could be found in the URL of a specific player.
+                             Example: https://www.fotmob.com/es/players/727095/ignacio-ramirez
+                             727095 is the player_id.
+
+        Returns:
+            dict: JSON with the data for all the stats shown in the FotMob UI.
+        """
+        data = self.get_player_data(player_id)
+        season, tournament, is_latest = self._find_player_season(data, season_index, competition_index)
+        if not is_latest:
+            raise FotMobSeasonNotAvailable(season, tournament['name'])
+        if not data.get('firstSeasonStats'):
+            raise PlayerDoesntHaveInfo(player_id)
+        return data['firstSeasonStats']
+
+    def get_player_shotmap(self, season_index, competition_index, player_id):
+        """Scrape a player shotmap from a certain league and season, if they have one.
+
+        The latest season and competition ("0", "0") takes one request. The others are built
+        match by match, so they take a couple of seconds per match of the team.
+
+        Args:
+            season_index (str): Position of the season in the dropdown on FotMob UI, or its name ("2025/2026").
+            competition_index (str): Position of the competition in that season, or its name ("Premier League").
+            player_id (str): FotMob Id of a player. Could be found in the URL of a specific player.
+                             Example: https://www.fotmob.com/es/players/727095/ignacio-ramirez
+                             727095 is the player_id.
+
+        Returns:
+            shotmap: DataFrame with the data for all the shots shown in the FotMob UI.
+        """
+        data = self.get_player_data(player_id)
+        season, tournament, is_latest = self._find_player_season(data, season_index, competition_index)
+        if is_latest:
+            shots = (data.get('firstSeasonStats') or {}).get('shotmap') or []
+        else:
+            shots = self._build_player_shotmap(data, season, tournament['tournamentId'])
+        if not shots:
+            raise PlayerDoesntHaveInfo(player_id)
+        return pd.DataFrame(shots)
+
+    def _build_player_shotmap(self, data, season, league_id):
+        """Junta los tiros de un jugador en una temporada desde la página de cada partido."""
+        career = ((data.get('careerHistory') or {}).get('careerItems') or {}).values()
+        teams = {
+            entry['teamId']
+            for group in career for entry in group.get('seasonEntries') or []
+            for stats in entry.get('tournamentStats') or []
+            if stats.get('leagueId') == league_id and stats.get('seasonName') == season
+        }
+        fixtures = (self._get_league_page(league_id, season).get('fixtures') or {}).get('allMatches') or []
+        matches = [
+            match for match in fixtures
+            if match['status'].get('finished') and teams & {int(match['home']['id']), int(match['away']['id'])}
+        ]
+        print(f'[FotMob] Armando el mapa de tiros con {len(matches)} partidos...')
+
+        shots = []
+        for match in matches:
+            details = self.request_match_details(match['id']).json()
+            match_shots = ((details.get('content') or {}).get('shotmap') or {}).get('shots') or []
+            home, away = match['home'], match['away']
+            shots += [{
+                **shot,
+                'homeTeamId': int(home['id']), 'homeTeamName': home['name'],
+                'awayTeamId': int(away['id']), 'awayTeamName': away['name'],
+                'matchId': int(match['id']), 'matchDate': match['status'].get('utcTime'),
+            } for shot in match_shots if shot.get('playerId') == int(data['id'])]
+        return shots
+
+    def get_player_percentiles(self, season_index, competition_index, player_id):
+        """Scrape a player percentiles from his latest season and main competition, if they have one.
+
+        Args:
+            season_index (str): Position of the season in the dropdown on FotMob UI, or its name ("2026/2027").
+            competition_index (str): Position of the competition in that season, or its name ("Premier League").
+            player_id (str): FotMob Id of a player. Could be found in the URL of a specific player.
+                             Example: https://www.fotmob.com/es/players/727095/ignacio-ramirez
+                             727095 is the player_id.
+
+        Returns:
+            df_percentiles: DataFrame with the data for all the percentiles shown in the FotMob UI.
+        """
+        stats = self.get_player_season_stats(season_index, competition_index, player_id).get('statsSection')
+        if not stats:
+            raise PlayerDoesntHaveInfo(player_id)
+        return pd.json_normalize([item for group in stats['items'] for item in group['items']])

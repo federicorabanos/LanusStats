@@ -4,7 +4,7 @@ from typing import Optional
 import numpy as np
 from curl_cffi import requests as cffi_requests
 from .functions import get_possible_leagues_for_page, pd, get_random_rate_sleep
-from .exceptions import InvalidStrType, MatchDoesntHaveInfo, PlayerDoesntHaveInfo, SofaScoreConnectionError
+from .exceptions import InvalidSeasonException, InvalidStrType, MatchDoesntHaveInfo, PlayerDoesntHaveInfo, SofaScoreConnectionError
 
 
 class SofaScore:
@@ -148,6 +148,17 @@ class SofaScore:
         time.sleep(get_random_rate_sleep(0.5, 1.5))
         return data
 
+    def _get_league_season_ids(self, league: str, season: str) -> tuple:
+        """Return (league_id, season_id), asking SofaScore when the season isn't in functions.py."""
+        config = get_possible_leagues_for_page(league, None, 'Sofascore')[league]
+        if season in config['seasons']:
+            return config['id'], config['seasons'][season]
+        data = self.sofascore_request(f"api/v1/unique-tournament/{config['id']}/seasons")
+        available = {item['year']: item['id'] for item in data.get('seasons', [])}
+        if season not in available:
+            raise InvalidSeasonException(season, list(dict.fromkeys([*config['seasons'], *available])))
+        return config['id'], available[season]
+
     def get_match_data(self, match_url: str) -> dict:
         """Get all general data from a match.
 
@@ -268,8 +279,7 @@ class SofaScore:
         Returns:
             DataFrame with one row per player and all available stats as columns.
         """
-        league_id = get_possible_leagues_for_page(league, season, 'Sofascore')[league]['id']
-        season_id = get_possible_leagues_for_page(league, season, 'Sofascore')[league]['seasons'][season]
+        league_id, season_id = self._get_league_season_ids(league, season)
         positions = self.get_positions(selected_positions)
         concatenated_fields = "%2C".join(self.league_stats_fields)
 
@@ -502,8 +512,7 @@ class SofaScore:
         Returns:
             DataFrame with x-y coordinate points.
         """
-        league_id = get_possible_leagues_for_page(league, season, 'Sofascore')[league]['id']
-        season_id = get_possible_leagues_for_page(league, season, 'Sofascore')[league]['seasons'][season]
+        league_id, season_id = self._get_league_season_ids(league, season)
 
         data = self.sofascore_request(
             f'api/v1/player/{player_id}/unique-tournament/{league_id}/season/{season_id}/heatmap/overall'

@@ -235,7 +235,7 @@ def fotmob_hexbin_shotmap(season_index, competition_index, player_id, credit_ext
     team_id = first_row.get('teamId')
     team_name = np.where(team_id == first_row['homeTeamId'], first_row['homeTeamName'], first_row['awayTeamName']).item()
 
-    data = df[['eventType', 'playerName', 'x', 'y', 'expectedGoals', 'teamId', 'teamColor', 'teamColorDark']]
+    data = df[['eventType', 'playerName', 'x', 'y', 'expectedGoals', 'teamId']]
     plt.rcParams['hatch.linewidth'] = .02
     fig, ax = plt.subplots(figsize=(8,6), dpi=300)
     pitch = VerticalPitch(

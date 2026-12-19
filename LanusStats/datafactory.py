@@ -5,7 +5,7 @@ import pandas as pd
 import numpy as np
 from .config import headers
 from .functions import get_possible_leagues_for_page
-from .exceptions import InvalidStat, MatchDoesntHaveInfo
+from .exceptions import DataFactoryConnectionError, InvalidStat, MatchDoesntHaveInfo
 
 class DataFactory:
     
@@ -20,12 +20,19 @@ class DataFactory:
 
     def make_request(self, league, match_id):
         path = self.make_url(league, match_id)
-        data = requests.get(path, headers=headers).json()
-        return data
+        try:
+            response = requests.get(path, headers=headers, timeout=20)
+        except requests.exceptions.RequestException as e:
+            raise DataFactoryConnectionError(str(e))
+        if response.status_code == 404:
+            raise MatchDoesntHaveInfo(path)
+        if not response.ok:
+            raise DataFactoryConnectionError(f'HTTP {response.status_code}')
+        return response.json()
     
     def get_incidence_df(self, data, incidence_type):
         if incidence_type not in self.possible_incidences:
-            raise InvalidStat(incidence_type, incidence_type, self.possible_incidences)
+            raise InvalidStat('incidence_type', incidence_type, self.possible_incidences)
         incidence = data['incidences'][incidence_type]
         df = pd.DataFrame.from_dict(incidence, orient='index')
         return df
