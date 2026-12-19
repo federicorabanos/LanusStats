@@ -47,6 +47,19 @@ class FotMobTimeoutError(Exception):
     def __init__(self, url):
         super().__init__(f"Timeout al hacer request a: {url}")
 
+class DataFactoryConnectionError(Exception):
+    """Raised when the DataFactory server doesn't respond."""
+    def __init__(self, detail):
+        super().__init__(f"El servidor de DataFactory no respondió: {detail}")
+
+class FotMobSeasonNotAvailable(Exception):
+    """Raised when FotMob doesn't publish a player's stats for that season."""
+    def __init__(self, season, competition):
+        super().__init__(
+            f"FotMob solo publica las stats de la última temporada del jugador, no las de {competition} {season}. "
+            "El mapa de tiros sí está disponible con get_player_shotmap()."
+        )
+
 class SofaScoreConnectionError(Exception):
     """Raised when SofaScore blocks the request (bot-detection challenge)."""
     def __init__(self, error_payload):
