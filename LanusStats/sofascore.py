@@ -5,7 +5,7 @@ from urllib.parse import quote
 import numpy as np
 from curl_cffi import requests as cffi_requests
 from .functions import get_possible_leagues_for_page, pd, get_random_rate_sleep, validate_search
-from .exceptions import InvalidSeasonException, InvalidStrType, MatchDoesntHaveInfo, PlayerDoesntHaveInfo, SofaScoreConnectionError
+from .exceptions import InvalidSeasonException, InvalidStrType, LeagueDoesntHaveInfo, MatchDoesntHaveInfo, PlayerDoesntHaveInfo, SofaScoreConnectionError
 
 
 class SofaScore:
@@ -403,6 +403,9 @@ class SofaScore:
 
         Returns:
             DataFrame with one row per player and all available stats as columns.
+
+        Raises:
+            LeagueDoesntHaveInfo: SofaScore has no player stats for that league and season.
         """
         league_id, season_id = self._get_league_season_ids(league, season)
         positions = self.get_positions(selected_positions)
@@ -420,6 +423,8 @@ class SofaScore:
             )
             data = self.sofascore_request(request_url)
 
+            if not data.get('results'):
+                break
             new_df = pd.DataFrame(data['results'])
             player_expanded = new_df.player.apply(pd.Series)
             new_df['id'] = player_expanded['id']
@@ -432,6 +437,9 @@ class SofaScore:
             if data.get('page') == data.get('pages'):
                 break
             offset += 100
+
+        if df.empty:
+            raise LeagueDoesntHaveInfo(league, season)
 
         if save_csv:
             df.to_csv(f'{league} {season} stats.csv')

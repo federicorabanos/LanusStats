@@ -22,6 +22,14 @@ class MatchDoesntHaveInfo(Exception):
         self.message = f"Match in path {path} doesn't have enough information for this functions, try with another one.\nEl partido en el path {path} no tiene la información para estas funciones, pruebe con otro."
         super().__init__(self.message)
         
+class LeagueDoesntHaveInfo(Exception):
+    """Raised when the source doesn't publish player stats for a league and season."""
+    def __init__(self, league, season):
+        super().__init__(
+            f"There are no player stats published for {league} {season} with those filters.\n"
+            f"No hay estadísticas de jugadores publicadas para {league} {season} con esos filtros."
+        )
+
 class InvalidStrType(Exception):
     def __init__(self, param):
         self.message = f"{param} must be a string.\n{param} debe ser un string"

@@ -228,4 +228,4 @@ df = sofascore.scrape_league_stats(
 | `accumulation` | `str` | `"total"` | Tipo de acumulación: `"total"`, `"per90"`, `"perMatch"` |
 | `selected_positions` | `list[str]` | Todas | Posiciones a incluir: `["Goalkeepers"]`, `["Defenders"]`, `["Midfielders"]`, `["Forwards"]` |
 
-**Retorna:** `pd.DataFrame`
+**Retorna:** `pd.DataFrame`. Si SofaScore no publica estadísticas de jugadores para esa liga y temporada, levanta `LeagueDoesntHaveInfo`.

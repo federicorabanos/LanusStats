@@ -191,10 +191,11 @@ def fotmob_match_momentum_plot(match_id, save_fig=False):
         
     try:
         match_momentum_df = pd.DataFrame(response.json()['content']['matchFacts']['momentum']['main']['data'])
-    except KeyError:
+    except (KeyError, TypeError):
         raise MatchDoesntHaveInfo(match_id)
     
-    plot_colors = [f'{home_color}' if value < 0 else f'{away_color}' for value in match_momentum_df.value]
+    # Los valores positivos son del local
+    plot_colors = [home_color if value > 0 else away_color for value in match_momentum_df.value]
 
     fig,ax = plt.subplots(figsize=(16,9))
     fig.set_facecolor('white')
@@ -203,6 +204,9 @@ def fotmob_match_momentum_plot(match_id, save_fig=False):
     ax.bar(match_momentum_df.minute, match_momentum_df.value, color=plot_colors)
     ax.axvline(45.5, ls=':')
     ax.set_xlabel('Minutes')
+    general = response.json()['general']
+    ax.text(0.01, 0.98, general['homeTeam']['name'], color=home_color, transform=ax.transAxes, fontsize=20, fontweight='bold', va='top')
+    ax.text(0.01, 0.02, general['awayTeam']['name'], color=away_color, transform=ax.transAxes, fontsize=20, fontweight='bold')
     ax.set_xticks(range(0,91,10))
     ax.set_xlim(0,91)
 

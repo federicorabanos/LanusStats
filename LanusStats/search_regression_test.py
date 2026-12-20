@@ -2,7 +2,9 @@
 import pytest
 import requests
 
-from LanusStats.exceptions import InvalidStrType, MatchDoesntHaveInfo, SofaScoreConnectionError, ThreeSixFiveScoresConnectionError
+from LanusStats.exceptions import (
+    InvalidStrType, LeagueDoesntHaveInfo, MatchDoesntHaveInfo, SofaScoreConnectionError, ThreeSixFiveScoresConnectionError,
+)
 from LanusStats.fotmob import FotMob
 from LanusStats.sofascore import SofaScore, cffi_requests
 from LanusStats.threesixfivescores import ThreeSixFiveScores
@@ -134,3 +136,12 @@ def test_365scores_connection_and_unknown_match(monkeypatch):
     monkeypatch.setattr(scores, '_get', lambda url: Response({}))
     with pytest.raises(MatchDoesntHaveInfo):
         scores.get_match_data('https://x-1-2-3#id=1')
+
+
+@pytest.mark.parametrize('response', [{'results': [], 'page': 1, 'pages': 0}, {'error': {'code': 404}}])
+def test_sofascore_league_without_player_stats(monkeypatch, response):
+    sofascore = SofaScore()
+    monkeypatch.setattr(sofascore, '_get_league_season_ids', lambda *_: (1, 2))
+    monkeypatch.setattr(sofascore, 'sofascore_request', lambda path: response)
+    with pytest.raises(LeagueDoesntHaveInfo):
+        sofascore.scrape_league_stats('Premier League', '25/26')
